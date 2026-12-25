@@ -48,7 +48,8 @@ View {
             page.accountRemoved(message)
             page.loginsChanged()
         }
-        onPasswordStored: page.loginsChanged()
+        onLoginSaved: page.loginsChanged()
+        onSmtpSaved: page.loginsChanged()
     }
 
     FolderDialog {
@@ -380,21 +381,33 @@ View {
             error: accountModel.error
             active: page.section === key
 
-            ListView {
+            Flickable {
                 id: accountList
                 anchors.fill: parent
-                model: accountModel
+                contentHeight: accountRows.height
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                delegate: AccountSetting {
-                    accounts: accountModel
-                    onClosed: page.takeFocusBack()
-                }
-                footer: NewAccount {
-                    accounts: accountModel
-                    onClosed: page.takeFocusBack()
-                }
                 ScrollBar.vertical: SlimScrollBar {}
+
+                Column {
+                    id: accountRows
+                    width: accountList.width
+
+                    Repeater {
+                        model: accountModel
+
+                        AccountSetting {
+                            accounts: accountModel
+                            list: accountList
+                            onClosed: page.takeFocusBack()
+                        }
+                    }
+
+                    NewAccount {
+                        accounts: accountModel
+                        onClosed: page.takeFocusBack()
+                    }
+                }
             }
 
             WheelArea {

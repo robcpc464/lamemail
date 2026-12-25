@@ -14,7 +14,7 @@ use crate::flag::Change;
 use crate::i18n::{fill, t};
 use crate::imap::{self, CredentialError, Folder, RawMessage, Special};
 use crate::message::Flags;
-use crate::net::Refused;
+use crate::net::{Refused, timed};
 use crate::settings::{Account, Smtp};
 use crate::{keyring, smtp, store};
 
@@ -114,6 +114,10 @@ impl Server {
             username: account.username.clone(),
             access,
         })
+    }
+
+    pub fn sends(&self) -> bool {
+        self.smtp.is_some()
     }
 
     pub fn copies_to_sent(&self) -> bool {
@@ -406,7 +410,7 @@ impl Server {
 
     pub async fn logout(self) {
         if let Link::Imap(mut session) = self.link {
-            let _ = session.logout().await;
+            let _ = timed("LOGOUT", session.logout()).await;
         }
     }
 }

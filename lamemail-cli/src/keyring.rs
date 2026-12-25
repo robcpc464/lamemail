@@ -1,5 +1,5 @@
-use std::io::ErrorKind;
-use std::process::{Command, Output, Stdio};
+use std::io::{ErrorKind, Write};
+use std::process::{Command, ExitStatus, Output, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -38,16 +38,38 @@ fn failed(output: &Output) -> anyhow::Error {
     )
 }
 
-pub fn store(id: &str) -> Result<()> {
-    let status = Command::new(TOOL)
+fn storing(id: &str) -> Command {
+    let mut command = Command::new(TOOL);
+    command
         .args(["store", "--label", &format!("lamemail {id}")])
-        .args(attributes(id))
-        .status()
-        .map_err(missing)?;
+        .args(attributes(id));
+    command
+}
+
+fn stored(status: ExitStatus) -> Result<()> {
     if !status.success() {
         bail!("{}", fill(t().secret_tool_failed, &[&status]));
     }
     Ok(())
+}
+
+pub fn ask(id: &str) -> Result<String> {
+    let asked = format!("{id}.new");
+    stored(storing(&asked).status().map_err(missing)?)?;
+    let password = lookup(&asked);
+    clear(&asked)?;
+    password?.context("secret-tool kept no password")
+}
+
+pub fn store(id: &str, password: &str) -> Result<()> {
+    let mut child = storing(id).stdin(Stdio::piped()).spawn().map_err(missing)?;
+    child
+        .stdin
+        .take()
+        .context("secret-tool without stdin")?
+        .write_all(password.as_bytes())
+        .context("passing the password to secret-tool")?;
+    stored(child.wait().context("waiting for secret-tool")?)
 }
 
 pub fn lookup(id: &str) -> Result<Option<String>> {

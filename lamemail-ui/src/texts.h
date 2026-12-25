@@ -177,6 +177,7 @@ struct Texts {
     const char* accountName;
     const char* accountNameHint;
     const char* imapServer;
+    const char* imapHint;
     const char* smtpServer;
     const char* smtpHint;
     const char* login;
@@ -348,6 +349,7 @@ class Strings : public QObject {
     Q_PROPERTY(QString accountName READ accountName CONSTANT)
     Q_PROPERTY(QString accountNameHint READ accountNameHint CONSTANT)
     Q_PROPERTY(QString imapServer READ imapServer CONSTANT)
+    Q_PROPERTY(QString imapHint READ imapHint CONSTANT)
     Q_PROPERTY(QString smtpServer READ smtpServer CONSTANT)
     Q_PROPERTY(QString smtpHint READ smtpHint CONSTANT)
     Q_PROPERTY(QString login READ login CONSTANT)
@@ -569,6 +571,7 @@ public:
     QString accountName() const { return QString::fromUtf8(texts().accountName); }
     QString accountNameHint() const { return QString::fromUtf8(texts().accountNameHint); }
     QString imapServer() const { return QString::fromUtf8(texts().imapServer); }
+    QString imapHint() const { return QString::fromUtf8(texts().imapHint); }
     QString smtpServer() const { return QString::fromUtf8(texts().smtpServer); }
     QString smtpHint() const { return QString::fromUtf8(texts().smtpHint); }
     QString login() const { return QString::fromUtf8(texts().login); }

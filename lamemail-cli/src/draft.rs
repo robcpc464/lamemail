@@ -184,6 +184,9 @@ pub async fn push(
     let Some((folder_dir, state)) = target(dir, id)? else {
         return drop_all(dir, drafts, t().push_no_target, pushed);
     };
+    if state.uidvalidity == store::NO_UIDVALIDITY {
+        return Ok(());
+    }
     let next = match server.next_uid(&state.imap_name).await {
         Ok(next) => next,
         Err(err) if err.is::<Refused>() => {

@@ -66,7 +66,8 @@ Outcome outcome(QProcess* process, int code, QProcess::ExitStatus status)
     if (status == QProcess::NormalExit && code == 0) {
         if (!errors.isEmpty())
             qWarning().noquote() << errors;
-        return { true, process->readAllStandardOutput(), { }, code };
+        return { true, process->readAllStandardOutput(), { }, code,
+            lastLine(errors).value_or(QString()) };
     }
     const QString fallback = status == QProcess::CrashExit
         ? QString::fromUtf8(texts().crashed)

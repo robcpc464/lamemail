@@ -106,6 +106,8 @@ pub struct Pushed {
     pub pushed: usize,
     pub dropped: Vec<Dropped>,
     pub sent: Vec<Sent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -324,6 +326,17 @@ pub fn forget_account(dir: &Path, id: &str) -> Result<()> {
     })
 }
 
+pub fn distrust_originals(dir: &Path, id: &str) -> Result<()> {
+    edit(dir, |journal| {
+        journal
+            .outbox
+            .iter_mut()
+            .filter(|outbound| outbound.account == id)
+            .flat_map(|outbound| &mut outbound.mail.originals)
+            .for_each(|original| original.uidvalidity = store::NO_UIDVALIDITY);
+    })
+}
+
 fn read(dir: &Path) -> Result<Journal> {
     Ok(store::read_optional(&dir.join(JOURNAL_FILE))?.unwrap_or_default())
 }
@@ -341,16 +354,19 @@ fn edit<T>(dir: &Path, change: impl FnOnce(&mut Journal) -> T) -> Result<T> {
 
 pub async fn push_account(server: &mut Server, dir: &Path, id: &str) -> Result<Pushed> {
     let journal = read(dir)?;
-    let outbox: Vec<Outbound> = journal
+    let mut outbox: Vec<Outbound> = journal
         .outbox
         .into_iter()
         .filter(|outbound| outbound.account == id)
         .collect();
-    let mut files = send::fetch_files(server, &outbox).await?;
-    let (drafts, mails): (Vec<Outbound>, Vec<Outbound>) = outbox
-        .into_iter()
-        .partition(|outbound| outbound.purpose == Purpose::Draft);
     let mut pushed = Pushed::default();
+    let is_draft = |outbound: &Outbound| outbound.purpose == Purpose::Draft;
+    if !server.sends() && !outbox.iter().all(is_draft) {
+        pushed.error = Some(fill(t().no_smtp, &[&id, &id]));
+        outbox.retain(is_draft);
+    }
+    let mut files = send::fetch_files(server, &outbox).await?;
+    let (drafts, mails): (Vec<Outbound>, Vec<Outbound>) = outbox.into_iter().partition(is_draft);
     push_entries(server, dir, id, journal.entries, &mut pushed).await?;
     if !drafts.is_empty() {
         draft::push(server, dir, id, drafts, &mut files, &mut pushed).await?;
@@ -686,8 +702,8 @@ fn write_flags(file: &Path, flags: &Flags) -> Result<()> {
 }
 
 pub async fn run_push(dir: &Path, dev: Option<&Path>, json: bool) -> Result<()> {
-    let settings = settings::load(dir)?;
     let _lock = store::wait_for_lock(dir)?;
+    let settings = settings::load(dir)?;
     let journal = read(dir)?;
     let ids: BTreeSet<String> = journal
         .entries
@@ -721,7 +737,10 @@ pub async fn run_push(dir: &Path, dev: Option<&Path>, json: bool) -> Result<()> 
     while let Some(joined) = tasks.join_next().await {
         let (account, result) = joined.context("push task panicked")?;
         let line = match result {
-            Ok(pushed) => PushLine::Done { account, pushed },
+            Ok(pushed) => {
+                failed |= pushed.error.is_some();
+                PushLine::Done { account, pushed }
+            }
             Err(err) => {
                 failed = true;
                 PushLine::Failed {
@@ -750,6 +769,7 @@ fn push_text(line: &PushLine) -> String {
             let mut lines = vec![fill(t().push_done, &[account, &pushed.pushed])];
             lines.extend(pushed.sent.iter().flat_map(Sent::lines));
             lines.extend(pushed.dropped.iter().map(Dropped::text));
+            lines.extend(pushed.error.clone());
             lines.join("\n")
         }
         PushLine::Failed { account, error } => fill(t().sync_failed, &[account, error]),

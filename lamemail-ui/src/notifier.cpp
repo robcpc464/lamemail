@@ -36,8 +36,8 @@ QList<Note> notes(const QVariantList& mails, Lang lang)
         if (!sender.isEmpty() && !senders.contains(sender))
             senders.append(sender);
     }
-    list.append({ QString::fromUtf8(texts(lang).newMails)
-                      .replace(QLatin1String("{}"), QString::number(mails.size())),
+    list.append(Note { QString::fromUtf8(texts(lang).newMails)
+                           .replace(QLatin1String("{}"), QString::number(mails.size())),
         senders.join(QLatin1String(", ")), { } });
     return list;
 }

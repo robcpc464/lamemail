@@ -151,6 +151,18 @@ impl Account {
         }
     }
 
+    pub fn same_host(&self, other: &Account) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host)
+    }
+
+    pub fn same_mailbox(&self, other: &Account) -> bool {
+        self.same_host(other) && self.username == other.username
+    }
+
+    pub fn same_login(&self, other: &Account) -> bool {
+        self.same_mailbox(other) && self.port == other.port && self.smtp == other.smtp
+    }
+
     pub fn archives_by_year(&self) -> bool {
         self.archive_by_year
             .unwrap_or_else(|| !on_domain(&self.host, &GOOGLE))
@@ -168,7 +180,7 @@ impl Account {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Smtp {
     pub host: String,
     pub port: u16,
@@ -260,6 +272,12 @@ pub fn load(dir: &Path) -> Result<Settings> {
 
 pub fn save(dir: &Path, settings: &Settings) -> Result<()> {
     store::write_atomic(&dir.join(SETTINGS_FILE), settings)
+}
+
+pub fn change(dir: &Path, id: &str, edit: impl FnOnce(&mut Account)) -> Result<()> {
+    let mut settings = load(dir)?;
+    edit(settings.account_mut(id)?);
+    save(dir, &settings)
 }
 
 pub fn init(dir: &Path) -> Result<bool> {

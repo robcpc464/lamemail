@@ -12,8 +12,7 @@ Item {
     property string failure
     readonly property bool complete: nameField.text.trim().length > 0 && hostField.text.trim().length > 0
                                      && userField.text.trim().length > 0 && passwordField.text.length > 0
-                                     && [portField, smtpPortField].every((field) => field.text.length === 0
-                                                                                    || field.acceptableInput)
+                                     && portField.valid && smtpPortField.valid
     signal closed()
 
     width: parent ? parent.width : 0
@@ -129,9 +128,10 @@ Item {
 
         Item {
             width: parent.width
-            height: 64
+            height: Math.max(64, failureText.implicitHeight + 32)
 
             Text {
+                id: failureText
                 anchors.left: parent.left
                 anchors.right: addButton.left
                 anchors.leftMargin: 24

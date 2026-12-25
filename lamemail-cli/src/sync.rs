@@ -126,6 +126,9 @@ pub async fn sync_folders(
     for dropped in &pushed.dropped {
         eprintln!("{}", dropped.text());
     }
+    if let Some(error) = &pushed.error {
+        eprintln!("{error}");
+    }
     let account_dir = dir.join(id);
     let folders = server.list_folders().await?;
     if !folders.iter().any(imap::Folder::is_inbox) {

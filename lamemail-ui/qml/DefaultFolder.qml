@@ -16,7 +16,6 @@ Item {
     width: parent ? parent.width : 0
     height: line.height + (picking ? picker.height + 10 : 0)
     clip: true
-    opacity: enabled ? 1 : 0.5
     Behavior on height { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
     Item {

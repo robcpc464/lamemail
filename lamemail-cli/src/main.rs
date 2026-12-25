@@ -558,7 +558,12 @@ enum AccountCommand {
         id: String,
         #[arg(long, help = "IMAP server host name")]
         host: String,
-        #[arg(long = "user", value_name = "LOGIN", help = "IMAP login name")]
+        #[arg(
+            long = "user",
+            value_name = "LOGIN",
+            allow_hyphen_values = true,
+            help = "IMAP login name"
+        )]
         username: String,
         #[arg(long, default_value_t = 993, help = "IMAPS port")]
         port: u16,
@@ -571,6 +576,29 @@ enum AccountCommand {
             help = "SMTP port: 465 is TLS from the start, any other port uses STARTTLS"
         )]
         smtp_port: u16,
+    },
+    #[command(
+        about = "Change the IMAP server, login or password of an account, tested together and saved only when the login works; another server or login fetches all mail anew, another server removes the SMTP server"
+    )]
+    Imap {
+        #[arg(help = "Account id")]
+        id: String,
+        #[arg(long, help = "IMAP server host name (default: the one set)")]
+        host: Option<String>,
+        #[arg(long, help = "IMAPS port (default: the one set)")]
+        port: Option<u16>,
+        #[arg(
+            long = "user",
+            value_name = "LOGIN",
+            allow_hyphen_values = true,
+            help = "IMAP login name (default: the one set)"
+        )]
+        username: Option<String>,
+        #[arg(
+            long,
+            help = "Replace the password in the keyring too (secret-tool asks for it)"
+        )]
+        password: bool,
     },
     #[command(
         about = "Set the SMTP server of an account; it uses the same login and password as IMAP"
@@ -664,7 +692,9 @@ enum AccountCommand {
         #[arg(help = "Account id")]
         id: String,
     },
-    #[command(about = "Replace the password in the keyring (secret-tool asks for it)")]
+    #[command(
+        about = "Replace the password in the keyring (secret-tool asks for it); the old one stays when the login fails"
+    )]
     Password {
         #[arg(help = "Account id")]
         id: String,
@@ -807,22 +837,15 @@ async fn account(dir: &Path, dev: Option<&Path>, action: AccountCommand) -> Resu
                 smtp: smtp_host.map(|smtp_host| Smtp::new(smtp_host, smtp_port, None)),
                 ..Account::new(host, port, username)
             };
-            if dev.is_none() {
-                keyring::store(&id)?;
-            }
-            match check(&account, access(dev, &id)?).await {
-                Ok(checked) => {
-                    checked.report();
-                    kind::assign(&mut account.folders, &checked.folders);
-                }
-                Err(err) => {
-                    if dev.is_none() {
-                        keyring::clear(&id)?;
-                    }
-                    return Err(err);
-                }
-            }
+            let access = new_access(dev, &id)?;
+            let folders = log_in(&account, &access).await?;
+            report_login(&folders);
+            check_sending(&account, &access).await?;
+            kind::assign(&mut account.folders, &folders);
             let note = Kinds::of(&account).note(&id);
+            store::distrust_uids(&dir.join(&id))?;
+            keep_password(&id, &access)?;
+            let mut settings = settings::load(dir)?;
             settings.add(id.clone(), account);
             settings::save(dir, &settings)?;
             println!("{}", fill(t().account_added, &[&id]));
@@ -889,13 +912,40 @@ async fn account(dir: &Path, dev: Option<&Path>, action: AccountCommand) -> Resu
                 println!("  {}", archive_note(account));
             }
         }
+        AccountCommand::Imap {
+            id,
+            host,
+            port,
+            username,
+            password,
+        } => {
+            let current = settings.account(&id)?;
+            let mut account = current.clone();
+            account.host = host.unwrap_or(account.host);
+            account.port = port.unwrap_or(account.port);
+            account.username = username.unwrap_or(account.username);
+            let access = if password {
+                new_access(dev, &id)?
+            } else {
+                access(dev, &id)?
+            };
+            report_login(&log_in(&account, &access).await?);
+            save_login(dir, &id, current, &account, password.then_some(&access))?;
+            let done = fill(t().imap_set, &[&id]);
+            if account.smtp.is_some() && !account.same_host(current) {
+                println!("{done}");
+                eprintln!("{}", t().smtp_removed);
+            } else {
+                report_saved(&account, &access, &done).await;
+            }
+        }
         AccountCommand::Smtp {
             id,
             host,
             port,
             copy,
         } => {
-            let account = settings.account_mut(&id)?;
+            let account = settings.account(&id)?;
             let current = account.smtp.as_ref();
             let smtp = settings::changed_smtp(current, host, port, copy)
                 .with_context(|| fill(t().smtp_host_needed, &[&id]))?;
@@ -903,15 +953,12 @@ async fn account(dir: &Path, dev: Option<&Path>, action: AccountCommand) -> Resu
             {
                 check_smtp(&smtp, &account.username, &access(dev, &id)?).await?;
             }
-            println!(
-                "{}",
-                fill(
-                    t().smtp_set,
-                    &[&id, &smtp.host, &smtp.port, &copy_note(&smtp)]
-                )
+            let done = fill(
+                t().smtp_set,
+                &[&id, &smtp.host, &smtp.port, &copy_note(&smtp)],
             );
-            account.smtp = Some(smtp);
-            settings::save(dir, &settings)?;
+            settings::change(dir, &id, |account| account.smtp = Some(smtp))?;
+            println!("{done}");
         }
         AccountCommand::Color { id, color } => {
             settings.account_mut(&id)?.color = Some(color);
@@ -984,12 +1031,14 @@ async fn account(dir: &Path, dev: Option<&Path>, action: AccountCommand) -> Resu
         }
         AccountCommand::Test { id } => {
             let account = settings.account(&id)?;
-            let checked = check(account, access(dev, &id)?).await?;
-            for folder in &checked.folders {
+            let access = access(dev, &id)?;
+            let folders = log_in(account, &access).await?;
+            for folder in &folders {
                 let marker = if folder.selectable { " " } else { "-" };
                 println!("{marker} {}", folder_name::decode_utf7(&folder.name));
             }
-            checked.report();
+            report_login(&folders);
+            check_sending(account, &access).await?;
         }
         AccountCommand::Password { id } => {
             let account = settings.account(&id)?;
@@ -997,9 +1046,10 @@ async fn account(dir: &Path, dev: Option<&Path>, action: AccountCommand) -> Resu
                 println!("{}", t().dev_no_password);
                 return Ok(());
             }
-            keyring::store(&id)?;
-            check(account, access(dev, &id)?).await?.report();
-            println!("{}", fill(t().password_updated, &[&id]));
+            let access = new_access(dev, &id)?;
+            report_login(&log_in(account, &access).await?);
+            keep_password(&id, &access)?;
+            report_saved(account, &access, &fill(t().password_updated, &[&id])).await;
         }
         AccountCommand::Remove { id, purge } => {
             settings.account(&id)?;
@@ -1163,30 +1213,74 @@ fn copy_note(smtp: &Smtp) -> &'static str {
     }
 }
 
-struct Checked {
-    folders: Vec<imap::Folder>,
-    smtp: bool,
+fn new_access(dev: Option<&Path>, id: &str) -> Result<Access> {
+    if dev.is_some() {
+        return access(dev, id);
+    }
+    Ok(Access::Password(keyring::ask(id)?))
 }
 
-impl Checked {
-    fn report(&self) {
-        println!("{}", fill(t().login_ok, &[&self.folders.len()]));
-        if self.smtp {
-            println!("{}", t().smtp_login_ok);
-        }
+fn keep_password(id: &str, access: &Access) -> Result<()> {
+    match access {
+        Access::Password(password) => keyring::store(id, password),
+        Access::Dev(_) => Ok(()),
     }
 }
 
-async fn check(account: &Account, access: Access) -> Result<Checked> {
+fn save_login(
+    dir: &Path,
+    id: &str,
+    current: &Account,
+    account: &Account,
+    new_password: Option<&Access>,
+) -> Result<()> {
+    let _lock;
+    if !account.same_login(current) {
+        _lock = store::wait_for_lock(dir)?;
+        let moved = !account.same_mailbox(current);
+        if moved {
+            store::distrust_uids(&dir.join(id))?;
+            journal::distrust_originals(dir, id)?;
+        }
+        settings::change(dir, id, |saved| {
+            if !account.same_host(current) {
+                saved.smtp = None;
+            }
+            saved.host = account.host.clone();
+            saved.port = account.port;
+            saved.username = account.username.clone();
+            if moved {
+                saved.folders.retain(|_, assigned| assigned.kind.is_some());
+            }
+        })?;
+    }
+    new_password.map_or(Ok(()), |access| keep_password(id, access))
+}
+
+async fn log_in(account: &Account, access: &Access) -> Result<Vec<imap::Folder>> {
     let mut server = Server::connect(account, access.clone()).await?;
     let folders = server.list_folders().await;
     server.logout().await;
-    let folders = folders?;
-    let smtp = match &account.smtp {
-        Some(smtp) => server::check_smtp(smtp, &account.username, &access).await?,
-        None => false,
-    };
-    Ok(Checked { folders, smtp })
+    folders
+}
+
+fn report_login(folders: &[imap::Folder]) {
+    println!("{}", fill(t().login_ok, &[&folders.len()]));
+}
+
+async fn report_saved(account: &Account, access: &Access, done: &str) {
+    let sending = check_sending(account, access).await;
+    println!("{done}");
+    if let Err(err) = sending {
+        eprintln!("{}", fill(t().smtp_failing, &[&format!("{err:#}")]));
+    }
+}
+
+async fn check_sending(account: &Account, access: &Access) -> Result<()> {
+    match &account.smtp {
+        Some(smtp) => check_smtp(smtp, &account.username, access).await,
+        None => Ok(()),
+    }
 }
 
 async fn check_smtp(smtp: &Smtp, username: &str, access: &Access) -> Result<()> {
@@ -1197,8 +1291,8 @@ async fn check_smtp(smtp: &Smtp, username: &str, access: &Access) -> Result<()> 
 }
 
 async fn sync(dir: &Path, dev: Option<&Path>, ids: Vec<String>, json: bool) -> Result<()> {
-    let accounts = settings::load(dir)?.chosen(ids)?;
     let _lock = store::wait_for_lock(dir)?;
+    let accounts = settings::load(dir)?.chosen(ids)?;
 
     let mut jobs = Vec::with_capacity(accounts.len());
     for (id, account) in accounts {

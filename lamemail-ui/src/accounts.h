@@ -65,13 +65,14 @@ public:
         const QString& username, const QString& password, const QString& smtpHost,
         const QString& smtpPort);
     Q_INVOKABLE void test(const QString& id);
+    Q_INVOKABLE void setLogin(const QString& id, const QString& host, const QString& port,
+        const QString& username, const QString& password);
     Q_INVOKABLE void setSmtp(const QString& id, const QString& host, const QString& port);
     Q_INVOKABLE void setCopy(const QString& id, bool copyToSent);
     Q_INVOKABLE void setColor(const QString& id, const QString& color);
     Q_INVOKABLE void setSignature(const QString& id, const QString& signature);
     Q_INVOKABLE void setContextFolder(const QString& id, const QUrl& folder);
     Q_INVOKABLE void setArchiveByYear(const QString& id, bool byYear);
-    Q_INVOKABLE void setPassword(const QString& id, const QString& password);
     Q_INVOKABLE void assignFolder(const QString& id, const QString& folder, const QString& kind,
         const QVariant& sync, bool makeDefault);
     Q_INVOKABLE void remove(const QString& id, bool purge);
@@ -83,7 +84,8 @@ signals:
     void changed();
     void addFinished(bool ok, const QString& id, const QString& message);
     void removed(const QString& id, const QString& message);
-    void passwordStored(const QString& id);
+    void loginSaved(const QString& id);
+    void smtpSaved();
     void folderAssigned(const QString& id);
 
 private:

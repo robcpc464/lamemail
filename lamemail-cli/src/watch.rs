@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::convert::Infallible;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +16,7 @@ use crate::i18n::{fill, t};
 use crate::imap::{self, CredentialError};
 use crate::kind::Kind;
 use crate::message::{self, Addr, MailFile};
-use crate::server::{self, Server};
+use crate::server::{self, Access, Server};
 use crate::settings::{self, Account};
 use crate::show::IdOnly;
 use crate::sync::{self, Counts, Progress, Report, Scope};
@@ -61,8 +60,8 @@ pub async fn run(dir: &Path, dev: Option<&Path>, ids: Vec<String>, json: bool) -
     let accounts = settings::load(dir)?.chosen(ids)?;
     let (lines, mut received) = mpsc::unbounded();
     let mut watches = JoinSet::new();
-    for (id, account) in accounts {
-        watches.spawn(Watch::new(dir, dev, id, account, lines.clone()).run());
+    for (id, _) in accounts {
+        watches.spawn(Watch::new(dir, dev, id, lines.clone()).run());
     }
     drop(lines);
     while let Some(line) = received.next().await {
@@ -118,25 +117,17 @@ struct Watch {
     dir: PathBuf,
     dev: Option<PathBuf>,
     id: String,
-    account: Account,
     lines: UnboundedSender<Line>,
     last_sync: Option<Timestamp>,
     retry: Duration,
 }
 
 impl Watch {
-    fn new(
-        dir: &Path,
-        dev: Option<&Path>,
-        id: String,
-        account: Account,
-        lines: UnboundedSender<Line>,
-    ) -> Watch {
+    fn new(dir: &Path, dev: Option<&Path>, id: String, lines: UnboundedSender<Line>) -> Watch {
         Watch {
             dir: dir.to_path_buf(),
             dev: dev.map(Path::to_path_buf),
             id,
-            account,
             lines,
             last_sync: None,
             retry: FIRST_RETRY,
@@ -145,7 +136,10 @@ impl Watch {
 
     async fn run(mut self) {
         loop {
-            let Err(err) = self.session().await;
+            let Err(err) = self.session().await else {
+                self.last_sync = None;
+                continue;
+            };
             let stopped = err.is::<CredentialError>();
             self.send(Line::Failed {
                 account: self.id.clone(),
@@ -160,30 +154,43 @@ impl Watch {
         }
     }
 
-    async fn session(&mut self) -> Result<Infallible> {
-        let access = server::access(self.dev.as_deref(), &self.id)?;
-        self.sync_folder_free().await?;
-        let mut server = Server::connect(&self.account, access).await?;
-        self.sync(&mut server, Scope::All).await?;
-        self.retry = FIRST_RETRY;
+    async fn session(&mut self) -> Result<()> {
+        let (account, access) = self.login().await?;
+        let mut server = Server::connect(&account, access).await?;
         let mut full = Instant::now();
+        let mut due = Some(Scope::All);
         loop {
-            let due = FULL_EVERY.saturating_sub(full.elapsed());
+            if let Some(scope) = due {
+                if !self.sync(&mut server, &account, scope).await? {
+                    server.logout().await;
+                    return Ok(());
+                }
+                self.retry = FIRST_RETRY;
+                if scope == Scope::All {
+                    full = Instant::now();
+                }
+            }
+            let left = FULL_EVERY.saturating_sub(full.elapsed());
             let (next, changed) = server
-                .wait_for_change(imap::INBOX, IDLE_LIMIT.min(due))
+                .wait_for_change(imap::INBOX, IDLE_LIMIT.min(left))
                 .await?;
             server = next;
-            if full.elapsed() >= FULL_EVERY {
-                self.sync(&mut server, Scope::All).await?;
-                full = Instant::now();
-            } else if changed {
-                self.sync(&mut server, Scope::Inbox).await?;
-            }
+            due = if full.elapsed() >= FULL_EVERY {
+                Some(Scope::All)
+            } else {
+                changed.then_some(Scope::Inbox)
+            };
         }
     }
 
-    async fn sync_folder_free(&self) -> Result<()> {
-        self.lock().await.map(drop)
+    async fn login(&self) -> Result<(Account, Access)> {
+        let _lock = self.lock().await?;
+        let account = self.account()?;
+        Ok((account, server::access(self.dev.as_deref(), &self.id)?))
+    }
+
+    fn account(&self) -> Result<Account> {
+        Ok(settings::load(&self.dir)?.account(&self.id)?.clone())
     }
 
     async fn lock(&self) -> Result<File> {
@@ -193,9 +200,12 @@ impl Watch {
             .context("waiting for the sync folder")?
     }
 
-    async fn sync(&mut self, server: &mut Server, scope: Scope) -> Result<()> {
+    async fn sync(&mut self, server: &mut Server, account: &Account, scope: Scope) -> Result<bool> {
         let started = Timestamp::now();
         let _lock = self.lock().await?;
+        if !self.account()?.same_login(account) {
+            return Ok(false);
+        }
         self.send(Line::Syncing {
             account: self.id.clone(),
             syncing: true,
@@ -214,7 +224,7 @@ impl Watch {
             counts: synced.counts,
             arrived,
         });
-        Ok(())
+        Ok(true)
     }
 
     fn send(&self, line: Line) {
@@ -285,7 +295,6 @@ mod tests {
     use futures::channel::mpsc::UnboundedReceiver;
 
     use super::*;
-    use crate::server::Access;
     use crate::testing::Fixture;
 
     const PLAIN: &[u8] = include_bytes!("../tests/fixtures/plain.eml");
@@ -297,7 +306,6 @@ mod tests {
             &fixture.dir,
             Some(&fixture.dev),
             "private".to_string(),
-            fixture.account.clone(),
             sender,
         );
         (tokio::spawn(watch.run()), lines)
@@ -357,6 +365,28 @@ mod tests {
         let arrived = arrivals(&fixture.dir, "private", &synced.added, since).unwrap();
         assert_eq!(arrived.len(), 1);
         assert!(arrived[0].path.starts_with("private/inbox/"));
+        fs::remove_dir_all(&fixture.base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_changed_login_ends_the_connection_of_the_old_one_before_it_writes() {
+        let mut fixture = Fixture::new("watch-login");
+        let (watch, mut lines) = start(&fixture);
+        assert_eq!(synced(&mut lines).await.0.new, 1);
+
+        fixture.account.username = "you@example.com".to_string();
+        fixture.save();
+        let inbox = fixture.dev.join("private/INBOX");
+        fs::write(inbox.join("2.eml"), mail("new@example.com")).unwrap();
+        fs::write(
+            fixture.dev.join("private/Sent/3.eml"),
+            mail("sent@example.com"),
+        )
+        .unwrap();
+        let (counts, arrived) = synced(&mut lines).await;
+        watch.abort();
+        assert_eq!(counts.new, 2);
+        assert!(arrived.is_empty());
         fs::remove_dir_all(&fixture.base).unwrap();
     }
 

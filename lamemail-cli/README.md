@@ -39,6 +39,8 @@ each command.
 ```
 lamemail init                                      create the folder and an empty settings.json
 lamemail account add <id> --host <host> --user <login> [--port 993] [--smtp-host <host>] [--smtp-port 465]
+lamemail account imap <id> [--host <host>] [--port <port>] [--user <login>] [--password]
+                                                   change the server, login or password, saved only when the login works
 lamemail account smtp <id> [--host <host>] [--port 465] [--copy <true|false>]
 lamemail account color <id> <color>                blue, green, magenta, cyan, yellow or orange for the account's tag
 lamemail account signature <id>                    the account's signature from stdin, empty removes it
@@ -89,10 +91,11 @@ lamemail ai suggest [<id>] [--reply <path>] [--to <address>...] [--cc <address>.
                                                    the instruction from stdin
 ```
 
-`account add` and `account password` hand the password to `secret-tool`,
-which asks for it on the terminal or takes it from stdin. Sending needs an
-SMTP server per account (`account add --smtp-host` or `account smtp`); it
-logs in like IMAP and never sends without TLS.
+`account add`, `account password` and `account imap --password` hand the
+password to `secret-tool`, which asks for it on the terminal or takes it
+from stdin. Sending needs an SMTP server per account (`account add
+--smtp-host` or `account smtp`); it logs in like IMAP and never sends
+without TLS.
 
 ```sh
 lamemail init

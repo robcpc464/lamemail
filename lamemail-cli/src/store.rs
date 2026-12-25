@@ -12,6 +12,7 @@ use crate::message::Flags;
 pub const STATE_FILE: &str = ".folder.json";
 const LOCK_FILE: &str = ".lock";
 const MAX_SLUG: usize = 60;
+pub const NO_UIDVALIDITY: u32 = 0;
 
 #[derive(Deserialize)]
 struct FlagsOnly {
@@ -163,6 +164,14 @@ pub fn state_of(message_file: &Path) -> Result<FolderState> {
 
 pub fn write_state(folder_dir: &Path, state: &FolderState) -> Result<()> {
     write_atomic(&folder_dir.join(STATE_FILE), state)
+}
+
+pub fn distrust_uids(account_dir: &Path) -> Result<()> {
+    for (folder_dir, mut state) in local_folders(account_dir)? {
+        state.uidvalidity = NO_UIDVALIDITY;
+        write_state(&folder_dir, &state)?;
+    }
+    Ok(())
 }
 
 pub fn clear_messages(folder_dir: &Path) -> Result<usize> {

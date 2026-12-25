@@ -23,19 +23,38 @@ Item {
     required property string status
     required property bool statusOk
     required property Accounts accounts
+    required property Flickable list
+    property string smtpBefore
     property bool open: false
     property bool confirming: false
     property bool purge: false
+    readonly property bool loginReady: hostField.text.trim().length > 0 && portField.valid
+                                       && userField.text.trim().length > 0
+                                       && (hostField.text.trim() !== host || portField.differs(port)
+                                           || userField.text.trim() !== username || passwordField.text.length > 0)
+    readonly property bool smtpReady: smtpHostField.text.trim().length > 0 && smtpPortField.valid
+                                      && (smtpHostField.text.trim() !== smtpHost || smtpPortField.differs(smtpPort))
     signal closed()
 
-    width: ListView.view ? ListView.view.width : 0
-    height: head.height + editor.height
+    width: parent ? parent.width : 0
+    height: head.height + problem.height + editor.height
 
     onSignatureChanged: signatureField.text = signature
+
+    onSmtpHostChanged: {
+        if (smtpHost.length === 0 && smtpHostField.text.trim() === smtpBefore) {
+            smtpHostField.text = ""
+            smtpPortField.text = ""
+        }
+        smtpBefore = smtpHost
+    }
 
     onOpenChanged: {
         confirming = false
         purge = false
+        hostField.text = host
+        portField.text = String(port)
+        userField.text = username
         smtpHostField.text = smtpHost
         smtpPortField.text = smtpPort > 0 ? String(smtpPort) : ""
         signatureField.text = signature
@@ -44,10 +63,20 @@ Item {
             closed()
     }
 
+    function saveLogin() {
+        if (loginReady)
+            accounts.setLogin(name, hostField.text.trim(), portField.text, userField.text.trim(), passwordField.text)
+    }
+
+    function saveSmtp() {
+        if (smtpReady)
+            accounts.setSmtp(name, smtpHostField.text.trim(), smtpPortField.text)
+    }
+
     Connections {
         target: item.accounts
 
-        function onPasswordStored(name) {
+        function onLoginSaved(name) {
             if (name === item.name)
                 passwordField.text = ""
         }
@@ -106,9 +135,9 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, 320)
-                visible: !item.busy && text.length > 0
+                visible: item.statusOk && text.length > 0
                 text: item.status
-                color: item.statusOk ? Theme.green : Theme.red
+                color: Theme.green
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize - 1
                 elide: Text.ElideRight
@@ -142,6 +171,34 @@ Item {
         }
     }
 
+    Item {
+        id: problem
+        property real before: 0
+        anchors.top: head.bottom
+        width: parent.width
+        height: visible ? problemText.implicitHeight + 16 : 0
+        visible: !item.statusOk && item.status.length > 0
+
+        onHeightChanged: {
+            if (item.y + y + before <= item.list.contentY)
+                item.list.contentY += height - before
+            before = height
+        }
+
+        Text {
+            id: problemText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 24
+            anchors.rightMargin: 24
+            text: item.status
+            color: Theme.red
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSize - 1
+            wrapMode: Text.Wrap
+        }
+    }
+
     Rectangle {
         anchors.fill: editor
         anchors.leftMargin: 12
@@ -153,8 +210,10 @@ Item {
 
     Fold {
         id: editor
-        anchors.top: head.bottom
+        anchors.top: problem.bottom
         open: item.open
+        enabled: open && !item.busy
+        opacity: !open ? 0 : item.busy ? 0.5 : 1
 
         SettingRow {
             title: Strings.color
@@ -177,29 +236,31 @@ Item {
         }
 
         SettingRow {
-            title: Strings.smtpServer
-            hint: Strings.smtpHint
+            title: Strings.imapServer
+            hint: Strings.imapHint
 
             Row {
                 spacing: 8
 
                 Field {
-                    id: smtpHostField
+                    id: hostField
+                    onAccepted: item.saveLogin()
                 }
 
                 PortField {
-                    id: smtpPortField
+                    id: portField
+                    placeholderText: String(item.port)
+                    onAccepted: item.saveLogin()
                 }
+            }
+        }
 
-                Pill {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: Strings.save
-                    on: true
-                    visible: smtpHostField.text.trim().length > 0
-                             && (smtpPortField.text.length === 0 || smtpPortField.acceptableInput)
-                             && (smtpHostField.text.trim() !== item.smtpHost || smtpPortField.text !== String(item.smtpPort))
-                    onClicked: item.accounts.setSmtp(item.name, smtpHostField.text.trim(), smtpPortField.text)
-                }
+        SettingRow {
+            title: Strings.login
+
+            Field {
+                id: userField
+                onAccepted: item.saveLogin()
             }
         }
 
@@ -213,14 +274,43 @@ Item {
                 Field {
                     id: passwordField
                     echoMode: TextInput.Password
+                    onAccepted: item.saveLogin()
                 }
 
                 Pill {
                     anchors.verticalCenter: parent.verticalCenter
                     text: Strings.save
                     on: true
-                    visible: passwordField.text.length > 0
-                    onClicked: item.accounts.setPassword(item.name, passwordField.text)
+                    visible: item.loginReady
+                    onClicked: item.saveLogin()
+                }
+            }
+        }
+
+        SettingRow {
+            title: Strings.smtpServer
+            hint: Strings.smtpHint
+
+            Row {
+                spacing: 8
+
+                Field {
+                    id: smtpHostField
+                    onAccepted: item.saveSmtp()
+                }
+
+                PortField {
+                    id: smtpPortField
+                    placeholderText: item.smtpPort > 0 ? String(item.smtpPort) : Strings.defaultPort
+                    onAccepted: item.saveSmtp()
+                }
+
+                Pill {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Strings.save
+                    on: true
+                    visible: item.smtpReady
+                    onClicked: item.saveSmtp()
                 }
             }
         }
@@ -291,7 +381,6 @@ Item {
                 required property var modelData
                 folder: modelData
                 current: item.kinds[modelData.kind] === modelData.path
-                enabled: !item.busy
                 onAssignRequested: (kind, sync, makeDefault) => item.accounts.assignFolder(item.name, folder.path, kind, sync, makeDefault)
             }
         }

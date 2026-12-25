@@ -9,13 +9,38 @@ contract for everything built on top of lamemail, such as the UI in
 
 ### Accounts and passwords
 
-`account add` and `account password` run `secret-tool store`, which asks for
-the password on the terminal (no echo) and writes it to the keyring; from a
-pipe it takes stdin as the password, as is, without a trailing newline (that
-is how the UI passes the password from its settings). lamemail then
-reads it back with `secret-tool lookup` and tests the login. A password
-that fails the login during `account add` is removed again. This needs
-`secret-tool` (package `libsecret`) and a running Secret Service.
+`account add`, `account password` and `account imap --password` run
+`secret-tool store`, which asks for the password on the terminal (no echo)
+and writes it to the keyring; from a pipe it takes stdin as the password,
+as is, without a trailing newline (that is how the UI passes the password
+from its settings). It is kept there under `<id>.new`, a name no account
+can have, only until lamemail has read it back with `secret-tool lookup`.
+The password of the account itself is written once the login worked, so a
+login that fails or a command that is interrupted leaves the old one as it
+was. This needs `secret-tool` (package `libsecret`) and a running Secret
+Service.
+
+`account imap <id> [--host <host>] [--port <port>] [--user <login>]
+[--password]` changes how an account logs in; options left out keep what is
+set. Everything given is tested in one login, and nothing is saved unless
+it works, so a server, a login and a password that changed together are
+given together. Another host or login may be another mailbox, where the
+same UID is another mail: the `uidvalidity` of every `.folder.json` of the
+account becomes 0, which no server uses, so the next sync fetches all mail
+anew and the flags, moves and deletions still waiting in the journal are
+dropped and reported. Waiting mail is still sent, and a waiting draft
+stays in the journal until the new drafts folder is fetched; both are
+dropped and reported when they carry an attachment of a message, which
+cannot be found any more. Folders assigned `other` are assigned anew by the
+markings of the new server, kinds set stay. The command waits until a
+running sync is done. A new port alone fetches nothing anew.
+
+Once `account imap` or `account password` has saved, it tests the SMTP
+login too. A failure there is a line on stderr, the exit code stays 0: the
+new login is saved, and the SMTP server is changed with `account smtp`.
+Another IMAP host removes the SMTP server, said by a line on stderr: it
+belonged to the provider before. Waiting mail stays in the journal until
+`account smtp` sets a new one.
 
 Sending needs an SMTP server per account, given with `account add
 --smtp-host` or later with `account smtp`; it logs in with the same login
@@ -131,6 +156,8 @@ ones) the way `sync` does, without being asked:
   at most 5 minutes. A login the server refuses and a missing password are
   not tried again: that account is no longer watched until `watch` starts
   again. When no account is left, `watch` ends with exit code 1
+- a server or login changed meanwhile is noticed before the next sync of
+  the account, which then connects anew and announces nothing the first time
 - it pushes the journal and holds `.lock` while it writes, like `sync`;
   `sync`, `watch` and `push` wait for each other, and `watch` connects
   only once `.lock` is free, so a new connection does not sit idle while
@@ -186,11 +213,11 @@ false for Gmail and true for the rest. `color` is always there, one
 of blue, green, magenta, cyan, yellow and orange: `account add` gives a new
 account the first of them no other account has, `account color` changes it,
 and accounts from before get them in id order. UIs map the name to
-their own shade of that colour. `account add`, `account smtp`, `account
-color`, `account signature`, `account password`, `account test` and
-`account remove` end with exit code 1 and a line on stderr when they fail;
-their success lines are meant for people; `account test` lists the server
-folders first and ends with its summary, like the others.
+their own shade of that colour. `account add`, `account imap`, `account
+smtp`, `account color`, `account signature`, `account password`, `account
+test` and `account remove` end with exit code 1 and a line on stderr when
+they fail; their success lines are meant for people; `account test` lists
+the server folders first and ends with its summary, like the others.
 
 ### `show --json`
 
@@ -568,9 +595,12 @@ for the next push.
 
 `push --json` prints one line per account with entries; the exit code is
 1 when an account failed, and its entries stay. `pushed` counts the
-changes, moves, drafts, discards and mails that reached the server. `lamemail
-journal --json` prints the waiting entries, one per line, the mail and
-the drafts as `send --json` and `draft --json` print them:
+changes, moves, drafts, discards and mails that reached the server. An
+account whose mail waits because it has no SMTP server carries `error`
+beside `pushed`: everything else was pushed, the exit code is 1 too, and a
+`sync` goes on after a line on stderr. `lamemail journal --json` prints the
+waiting entries, one per line, the mail and the drafts as `send --json` and
+`draft --json` print them:
 
 ```json
 {"id":7,"path":"private/inbox/2026-09-15_1432-offer-for-project-4711.json","uidvalidity":1694771234,"action":"flag","change":"seen"}
@@ -1224,7 +1254,8 @@ secret-tool clear application lamemail account private
 { "imap_name": "INBOX", "uidvalidity": 1694771234, "last_sync": "2026-09-15T14:40:12+02:00" }
 ```
 
-`last_sync` is `null` until the first complete run.
+`last_sync` is `null` until the first complete run. A `uidvalidity` of 0
+means the folder is fetched anew by the next sync (see `account imap`).
 
 ### Message file name
 

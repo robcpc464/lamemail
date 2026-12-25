@@ -15,6 +15,7 @@ struct Outcome {
     QByteArray out;
     QString error;
     int code = -1;
+    QString warning { };
 };
 
 QString syncDir(const QString& option);

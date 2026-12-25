@@ -204,13 +204,31 @@ void Accounts::test(const QString& id)
     act(id, { QStringLiteral("account"), QStringLiteral("test"), id }, { }, false);
 }
 
+void Accounts::setLogin(const QString& id, const QString& host, const QString& port,
+    const QString& username, const QString& password)
+{
+    QStringList command { QStringLiteral("account"), QStringLiteral("imap"), id,
+        QStringLiteral("--host"), host, QStringLiteral("--user"), username };
+    if (!port.isEmpty())
+        command << QStringLiteral("--port") << port;
+    if (!password.isEmpty())
+        command.append(QStringLiteral("--password"));
+    act(id, command, password.toUtf8(), true, [this, id](bool ok, const QString&) {
+        if (ok)
+            emit loginSaved(id);
+    });
+}
+
 void Accounts::setSmtp(const QString& id, const QString& host, const QString& port)
 {
     QStringList command { QStringLiteral("account"), QStringLiteral("smtp"), id,
         QStringLiteral("--host"), host };
     if (!port.isEmpty())
         command << QStringLiteral("--port") << port;
-    act(id, command, { }, true);
+    act(id, command, { }, true, [this](bool ok, const QString&) {
+        if (ok)
+            emit smtpSaved();
+    });
 }
 
 void Accounts::setCopy(const QString& id, bool copyToSent)
@@ -246,15 +264,6 @@ void Accounts::setArchiveByYear(const QString& id, bool byYear)
         { QStringLiteral("account"), QStringLiteral("archive"), id, QStringLiteral("--by-year"),
             boolText(byYear) },
         { }, true);
-}
-
-void Accounts::setPassword(const QString& id, const QString& password)
-{
-    act(id, { QStringLiteral("account"), QStringLiteral("password"), id }, password.toUtf8(), true,
-        [this, id](bool ok, const QString&) {
-            if (ok)
-                emit passwordStored(id);
-        });
 }
 
 void Accounts::assignFolder(const QString& id, const QString& folder, const QString& kind,
@@ -295,7 +304,10 @@ void Accounts::act(const QString& id, const QStringList& command, const QByteArr
         this, command,
         [this, id, reloadAfter, done](const lamemail::Outcome& outcome) {
             const QString line = outcome.ok ? lastOutputLine(outcome.out) : outcome.error;
-            setStatus(id, { .busy = false, .ok = outcome.ok, .text = line });
+            setStatus(id,
+                { .busy = false,
+                    .ok = outcome.ok && outcome.warning.isEmpty(),
+                    .text = outcome.warning.isEmpty() ? line : outcome.warning });
             if (done)
                 done(outcome.ok, line);
             if (reloadAfter)

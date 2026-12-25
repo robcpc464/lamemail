@@ -4,6 +4,8 @@ What changed in each version of lamemail, newest first.
 
 ## Unreleased
 
+- The IMAP server, port and login of an account can be changed, in the settings under "Edit" or with `lamemail account imap`. They are tested together with a new password and saved only when the login works. Another server or login loads all mail of the account anew, and another server removes the SMTP server, which you then set anew.
+- A new password that fails the login no longer replaces the old one, and it is kept when only the SMTP server refuses it. Enter in the account's fields saves, an error is shown in full, and what you typed stays when you open another account.
 - The update closes a running lamemail-ui by itself, the way Ctrl+Q does, and starts it again afterwards. It works from the next update on: the version you have now does not know how to be asked yet.
 - Quit in the tray menu now also works when the window was never opened, as after a start at login into the tray.
 

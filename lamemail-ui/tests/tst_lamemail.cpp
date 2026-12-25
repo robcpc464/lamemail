@@ -2225,16 +2225,61 @@ exit "$(cat "$dir/code")"
         QVERIFY(read(m_fake.filePath(QStringLiteral("log")))
                 .contains("account\ncontext\nprivate\nstdin:"));
 
-        QSignalSpy stored(&accounts, &Accounts::passwordStored);
-        answer("updated password for `private`\n");
-        accounts.setPassword(QStringLiteral("private"), QStringLiteral("neu"));
-        QTRY_COMPARE(stored.count(), 1);
-        QCOMPARE(stored.first().at(0).toString(), QStringLiteral("private"));
-        QVERIFY(QTest::qWaitFor([&] { return !accounts.loading(); }));
+        const auto reloadedAfterwards = [&] {
+            QVERIFY(QTest::qWaitFor([&] { return accounts.loading(); }));
+            QVERIFY(QTest::qWaitFor([&] { return !accounts.loading(); }));
+        };
+        const auto setLogin = [&](const QString& port, const QString& password) {
+            accounts.setLogin(QStringLiteral("private"), QStringLiteral("imap.example.org"), port,
+                QStringLiteral("me@example.org"), password);
+            reloadedAfterwards();
+        };
+        const auto relist = [&] {
+            answer(list);
+            accounts.reload();
+            QVERIFY(QTest::qWaitFor([&] { return !accounts.loading(); }));
+        };
+        relist();
+        QSignalSpy saved(&accounts, &Accounts::loginSaved);
+        answer("`private`: IMAP login saved\n");
+        setLogin(QStringLiteral("993"), QStringLiteral("neu"));
+        QCOMPARE(saved.count(), 1);
+        QCOMPARE(saved.first().at(0).toString(), QStringLiteral("private"));
+        QVERIFY(read(m_fake.filePath(QStringLiteral("log")))
+                .contains("account\nimap\nprivate\n--host\nimap.example.org\n--user\n"
+                          "me@example.org\n--port\n993\n--password\nstdin:neu\n"));
 
-        answer(list);
-        accounts.reload();
-        QVERIFY(QTest::qWaitFor([&] { return !accounts.loading(); }));
+        relist();
+        QVERIFY(accounts.data(accounts.index(0), Accounts::StatusOkRole).toBool());
+        answer("`private`: IMAP login saved\n", 0,
+            "saved, but sending fails: SMTP login as me@example.org failed\n");
+        setLogin({ }, { });
+        QCOMPARE(saved.count(), 2);
+        QVERIFY(read(m_fake.filePath(QStringLiteral("log")))
+                .contains("--user\nme@example.org\nstdin:"));
+
+        relist();
+        QCOMPARE(accounts.data(accounts.index(0), Accounts::StatusRole).toString(),
+            QStringLiteral("saved, but sending fails: SMTP login as me@example.org failed"));
+        QVERIFY(!accounts.data(accounts.index(0), Accounts::StatusOkRole).toBool());
+        answer({ }, 1, "lamemail: login as me@example.org failed: wrong password\n");
+        setLogin({ }, QStringLiteral("falsch"));
+        QCOMPARE(saved.count(), 2);
+
+        const auto setSmtp = [&] {
+            accounts.setSmtp(QStringLiteral("private"), QStringLiteral("smtp.example.org"), { });
+            reloadedAfterwards();
+        };
+        relist();
+        QSignalSpy smtpSaved(&accounts, &Accounts::smtpSaved);
+        answer({ }, 1, "lamemail: SMTP login as me@example.org failed\n");
+        setSmtp();
+        QCOMPARE(smtpSaved.count(), 0);
+        relist();
+        answer("`private`: sending via smtp.example.org:465\n");
+        setSmtp();
+        QCOMPARE(smtpSaved.count(), 1);
+        relist();
         answer({ }, 1, "lamemail: login as me@example.com failed: wrong password\n");
         accounts.test(QStringLiteral("private"));
         QVERIFY(accounts.data(first, Accounts::BusyRole).toBool());
