@@ -34,11 +34,10 @@ Item {
             font.bold: true
         }
 
-        Text {
+        PlainText {
             width: parent.width
             text: help.modelData.about
             color: Theme.foreground
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize
             wrapMode: Text.Wrap
         }
@@ -54,23 +53,21 @@ Item {
                 topPadding: 4
                 spacing: 2
 
-                Text {
+                PlainText {
                     width: parent.width
                     text: argument.modelData.name
                     color: Theme.accent
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize - 1
                     wrapMode: Text.Wrap
                 }
 
-                Text {
+                PlainText {
                     width: parent.width
                     leftPadding: 16
                     visible: text.length > 0
                     text: [argument.modelData.help, (argument.modelData.values ?? []).join(" · ")]
                         .filter(line => line.length > 0).join("\n")
                     color: Theme.muted
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize - 1
                     wrapMode: Text.Wrap
                 }

@@ -20,7 +20,8 @@ Window {
     property var pending: null
     property var deleted: []
     readonly property var deleting: (root.pending?.deleteForGood ? root.pending.paths : []).concat(root.deleted)
-    property bool quitting: false
+    property int quitStep: 0
+    readonly property bool quitting: quitStep > 0
     property bool unnoticed: false
     property var lastSync: null
     property var undoMoves: []
@@ -43,6 +44,7 @@ Window {
     onViewChanged: if (root.view === "feed") list.forceActiveFocus()
     onActiveChanged: if (root.active) root.unnoticed = false
     onToTrayChanged: if (root.toTray) trayWait.stop()
+    onUndoingChanged: if (root.undoing.length === 0 && !undoWindow.running) root.settleMoves()
 
     function present() {
         root.show()
@@ -57,9 +59,19 @@ Window {
             root.present()
     }
 
+    function compose() {
+        if (root.pending && root.isNewMail(root.pending))
+            root.release()
+        root.enter("compose")
+    }
+
+    function isNewMail(job) {
+        return !job.path && !job.deleteForGood
+    }
+
     function write(mail, account) {
         composePage.write(mail, account)
-        root.enter("compose")
+        root.compose()
     }
 
     function reveal(target) {
@@ -79,14 +91,31 @@ Window {
 
     function quit() {
         root.release()
-        if ((sender.noting > 0 || journal.sending > 0) && !root.quitting) {
-            root.quitting = true
-            toast.show({ icon: "outbox", text: Strings.closingAfterSend })
-            if (sender.noting === 0)
-                journal.push()
-        } else {
-            Qt.quit()
+        if (root.quitting) {
+            Qt.exit(0)
+            return
         }
+        root.quitStep = 1
+        toast.show({ icon: "outbox", text: Strings.closingAfterSend })
+        root.quitWhenPushed()
+    }
+
+    function quitWhenPushed() {
+        if (!root.quitting || sender.noting > 0 || feed.busy || journal.pushing)
+            return
+        if (root.quitStep === 1) {
+            root.quitStep = 2
+            journal.push()
+        } else {
+            Qt.exit(0)
+        }
+    }
+
+    function stay() {
+        if (!root.quitting)
+            return
+        root.quitStep = 0
+        root.present()
     }
 
     onClosing: (close) => {
@@ -97,9 +126,22 @@ Window {
             root.quit()
     }
 
-    function quitWhenSent() {
-        if (root.quitting && sender.noting === 0 && !journal.pushing)
-            Qt.quit()
+    function followMoved() {
+        const path = mailPage.lost && !feed.loading ? feed.pathOf(mailPage.messageId, mailPage.account) : ""
+        if (path.length > 0 && path !== mailPage.path)
+            mailPage.follow(mailPage.path, path)
+    }
+
+    function rescueReply() {
+        const reply = mailPage.takeReply()
+        if (root.view === "mail") {
+            composePage.interrupt(reply, mailPage.account)
+            root.back()
+            root.compose()
+        } else {
+            composePage.restore(reply, mailPage.account)
+        }
+        toast.show({ icon: "compose", text: Strings.replyRescued })
     }
 
     function requestSend(job, recipients) {
@@ -136,6 +178,8 @@ Window {
         root.pending = job
         holdDelay.restart()
         root.back()
+        if (root.isNewMail(job))
+            composePage.clear()
         toast.show({ icon: icon, text: text, action: Strings.undo, duration: holdDelay.interval })
     }
 
@@ -164,7 +208,8 @@ Window {
         if (root.undoMoves.length > 0) {
             const moves = root.undoMoves
             toast.dismiss()
-            root.settleMoves()
+            undoWindow.stop()
+            root.undoMoves = []
             root.undoing = root.undoing.concat(moves.map(move => move.path))
             moves.forEach(move => feed.move(move.path, "/" + move.folder))
         } else if (root.pending) {
@@ -204,14 +249,14 @@ Window {
     function settleMoves() {
         undoWindow.stop()
         root.undoMoves = []
-        if (root.pushAfterUndo) {
+        if (root.pushAfterUndo && root.undoing.length === 0) {
             root.pushAfterUndo = false
             journal.push()
         }
     }
 
     function pushSoon() {
-        if (undoWindow.running)
+        if (undoWindow.running || root.undoing.length > 0)
             root.pushAfterUndo = true
         else
             journal.push()
@@ -230,14 +275,22 @@ Window {
             mailPage.show(job.path)
             root.enter("mail")
         } else {
+            composePage.interrupt(job.draft, job.account)
             root.enter("compose")
         }
+    }
+
+    function giveBack(job) {
+        if (job.path)
+            mailPage.restore(job.path, job.draft)
+        else
+            composePage.restore(job.draft, job.account)
     }
 
     function noted(error) {
         if (error.length === 0)
             return true
-        root.quitting = false
+        root.stay()
         toast.show({ icon: "junk", ok: false, text: error })
         return false
     }
@@ -246,7 +299,15 @@ Window {
         id: feed
         flaggedFirst: Preferences.flaggedFirst
         kinds: bar.kind.length > 0 ? [bar.kind] : Preferences.feedKinds
+        onBusyChanged: Qt.callLater(root.quitWhenPushed)
+        onRelisted: {
+            if (list.currentIndex < 0)
+                return
+            list.forceLayout()
+            list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+        }
         onLoadingChanged: {
+            root.followMoved()
             if (feed.loading || root.deleted.length === 0)
                 return
             const listed = new Set(feed.paths("trash"))
@@ -268,6 +329,7 @@ Window {
 
     Syncer {
         id: syncer
+        onPushed: (line) => journal.take(line)
         onFinished: (ok, counts, error) => {
             const parts = (pairs) => pairs.filter(([, count]) => count > 0)
                                           .map(([icon, count]) => ({ icon: icon, text: String(count) }))
@@ -284,14 +346,15 @@ Window {
 
     Sender {
         id: sender
+        onNotingChanged: Qt.callLater(root.quitWhenPushed)
         onFinished: (job, messageId, error) => {
-            if (!root.noted(error))
+            if (!root.noted(error)) {
+                root.giveBack(job)
                 return
+            }
             root.unsent[messageId] = job
             if (job.path)
                 mailPage.forget(job.path, job.text)
-            else
-                composePage.forget(job.text)
             root.pushSoon()
         }
         onSaved: (job, messageId, error) => {
@@ -305,13 +368,14 @@ Window {
             root.pushSoon()
         }
         onDiscarded: (job, error) => {
-            if (!root.noted(error))
+            if (!root.noted(error)) {
+                root.giveBack(job)
                 return
+            }
             if (job.path) {
                 mailPage.forget(job.path, job.text)
                 mailPage.drafted(job.path, job.draftId, "")
             } else {
-                composePage.forget(job.text)
                 composePage.undraft(job.draftId)
             }
             root.pushSoon()
@@ -340,6 +404,7 @@ Window {
 
     MailWatch {
         id: mailWatch
+        onPushed: (line) => journal.take(line)
         onSynced: root.lastSync = new Date()
         onArrived: (mails) => {
             if (root.active)
@@ -365,10 +430,10 @@ Window {
         id: journal
         onDropped: (reason, messageId) => {
             const job = root.unsent[messageId]
-            if (job?.path)
-                mailPage.restore(job.path, job.draft)
-            else if (job)
-                composePage.restore(job.draft, job.account)
+            if (job) {
+                root.giveBack(job)
+                root.stay()
+            }
             delete root.unsent[messageId]
             toast.show({ icon: "junk", ok: false, text: reason })
         }
@@ -381,10 +446,10 @@ Window {
                 toast.show({ icon: "junk", ok: false, text: journal.failure })
         }
         onChanged: {
-            if (journal.sending === 0 && !journal.pushing)
+            if (journal.sending === 0 && !journal.pushing && !bar.syncing)
                 root.unsent = {}
         }
-        onPushingChanged: Qt.callLater(root.quitWhenSent)
+        onPushingChanged: Qt.callLater(root.quitWhenPushed)
     }
 
     Watcher {
@@ -397,6 +462,13 @@ Window {
             settings.refresh()
         }
         onThemeChanged: Theme.reload()
+    }
+
+    Timer {
+        interval: 2000
+        repeat: true
+        running: mailPage.stranded && sender.noting === 0 && root.pending?.path !== mailPage.path
+        onTriggered: if (!feed.loading && !journal.pushing && !bar.syncing) root.rescueReply()
     }
 
     Timer {
@@ -456,7 +528,6 @@ Window {
     }
 
     View {
-        id: feedLayer
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
@@ -485,7 +556,7 @@ Window {
             syncing: syncer.running || mailWatch.syncing.length > 0
             onSyncRequested: syncer.sync()
             onSettingsRequested: root.enter("settings")
-            onComposeRequested: root.enter("compose")
+            onComposeRequested: root.compose()
         }
 
         SearchBar {
@@ -512,13 +583,12 @@ Window {
             color: Qt.alpha(Theme.red, 0.15)
             Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
-            Text {
+            PlainText {
                 id: bannerText
                 anchors.centerIn: parent
                 width: parent.width - 48
                 text: feed.error
                 color: Theme.red
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize + 1
                 wrapMode: Text.Wrap
             }
@@ -758,8 +828,9 @@ Window {
         anchors.bottom: statusBar.top
         active: root.view === "mail"
         noting: sender.noting > 0
+        onLostChanged: root.followMoved()
         onCloseRequested: root.back()
-        onComposeRequested: root.enter("compose")
+        onComposeRequested: root.compose()
         onSettingsRequested: root.enter("settings")
         onSendRequested: (job, recipients) => root.requestSend(job, recipients)
         onDraftRequested: (job) => sender.save(job)
@@ -797,7 +868,7 @@ Window {
         onDraftRequested: (job) => sender.save(job)
         onDiscardRequested: (job) => root.requestDiscard(job)
         onFailed: (error) => toast.show({ icon: "junk", ok: false, text: error })
-        onDraftOpened: root.enter("compose")
+        onDraftOpened: root.compose()
         onReplyContinued: (path, draft) => {
             mailPage.continueDraft(path, draft)
             root.showMail(path)
@@ -868,7 +939,7 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+N"
-        onActivated: root.enter("compose")
+        onActivated: root.compose()
     }
 
     Shortcut {

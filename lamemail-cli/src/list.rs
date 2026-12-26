@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::io::{self, Write};
@@ -70,7 +71,7 @@ fn entries(dir: &Path, search: &str, kinds: &[Kind]) -> Result<Vec<Entry>> {
     let located = locate_all(dir, &settings)?;
     let overlay = journal::overlay(dir, &settings)?;
     let words = search_words(search);
-    let found = located
+    let mut found: Vec<(Entry, bool)> = located
         .into_iter()
         .filter_map(|mut item| {
             if overlay.hides(&item.path) {
@@ -83,7 +84,8 @@ fn entries(dir: &Path, search: &str, kinds: &[Kind]) -> Result<Vec<Entry>> {
             matches(&file, &words).then(|| (entry(file, &item), moved))
         })
         .collect();
-    let entries = one_copy(found, |(entry, moved): &(Entry, bool)| {
+    found.sort_by_cached_key(|(entry, _)| Reverse(message::moment(&entry.received, entry.uid)));
+    let entries = one_copy(found, |(entry, moved)| {
         let id = entry.message_id.clone()?;
         Some(((entry.account.clone(), id), kind::rank(*moved, entry.kind)))
     });
@@ -122,12 +124,11 @@ pub fn one_copy<T, K: Eq + Hash, R: Ord>(
         .collect()
 }
 
-pub fn locate_all(dir: &Path, settings: &Settings) -> Result<Vec<Located>> {
+fn locate_all(dir: &Path, settings: &Settings) -> Result<Vec<Located>> {
     let mut located = Vec::new();
     for id in settings.accounts.keys() {
         located.extend(locate_account(dir, settings, id)?);
     }
-    located.sort_by(|a, b| b.time.cmp(&a.time).then(b.uid.cmp(&a.uid)));
     Ok(located)
 }
 

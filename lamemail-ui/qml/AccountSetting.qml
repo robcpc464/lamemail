@@ -104,22 +104,20 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 3
 
-            Text {
+            PlainText {
                 width: parent.width
                 text: item.username
                 color: Theme.foreground
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize + 1
                 elide: Text.ElideRight
             }
 
-            Text {
+            PlainText {
                 width: parent.width
                 text: item.host + ":" + item.port + "  ·  "
                       + (item.smtpHost.length > 0 ? Strings.sendingVia.replace("{}", item.smtpHost + ":" + item.smtpPort)
                                                   : Strings.noSmtp)
                 color: Theme.muted
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize - 1
                 elide: Text.ElideRight
             }
@@ -132,23 +130,21 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
 
-            Text {
+            PlainText {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, 320)
                 visible: item.statusOk && text.length > 0
                 text: item.status
                 color: Theme.green
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize - 1
                 elide: Text.ElideRight
             }
 
-            Text {
+            PlainText {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: item.password === "missing" || item.password === "unknown"
                 text: item.password === "missing" ? Strings.passwordMissing : Strings.passwordUnknown
                 color: Theme.red
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize - 1
             }
 
@@ -185,7 +181,7 @@ Item {
             before = height
         }
 
-        Text {
+        PlainText {
             id: problemText
             anchors.left: parent.left
             anchors.right: parent.right
@@ -193,7 +189,6 @@ Item {
             anchors.rightMargin: 24
             text: item.status
             color: Theme.red
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
             wrapMode: Text.Wrap
         }
@@ -364,12 +359,11 @@ Item {
             hint: Strings.defaultFoldersHint
             divided: false
 
-            Text {
+            PlainText {
                 readonly property var missing: Styles.kinds.filter(kind => kind !== "other" && !item.kinds[kind])
                 visible: item.folders.length > 0 && missing.length > 0
                 text: Strings.kindsMissing.replace("{}", missing.map(kind => Styles.kindLabel(kind)).join(", "))
                 color: Theme.red
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize - 1
             }
         }

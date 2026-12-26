@@ -15,6 +15,7 @@
 namespace {
 
 constexpr int quietMs = 400;
+constexpr int latestMs = 2000;
 constexpr uint32_t mask
     = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF;
 const QString lockSuffix = QStringLiteral(".lock");
@@ -29,16 +30,10 @@ bool isInside(const QString& path, const QString& dir)
 Watcher::Watcher(QObject* parent)
     : QObject(parent)
 {
-    m_quiet.setSingleShot(true);
     m_quiet.setInterval(quietMs);
-    connect(&m_quiet, &QTimer::timeout, this, [this] {
-        const bool mail = std::exchange(m_mailHit, false);
-        const bool theme = std::exchange(m_themeHit, false);
-        if (mail)
-            emit changed();
-        if (theme)
-            emit themeChanged();
-    });
+    m_latest.setInterval(latestMs);
+    connect(&m_quiet, &QTimer::timeout, this, &Watcher::report);
+    connect(&m_latest, &QTimer::timeout, this, &Watcher::report);
 }
 
 Watcher::~Watcher()
@@ -107,6 +102,21 @@ void Watcher::read()
                 m_mailHit = true;
         }
     }
-    if (m_mailHit || m_themeHit)
-        m_quiet.start();
+    if (!m_mailHit && !m_themeHit)
+        return;
+    m_quiet.start();
+    if (!m_latest.isActive())
+        m_latest.start();
+}
+
+void Watcher::report()
+{
+    m_quiet.stop();
+    m_latest.stop();
+    const bool mail = std::exchange(m_mailHit, false);
+    const bool theme = std::exchange(m_themeHit, false);
+    if (mail)
+        emit changed();
+    if (theme)
+        emit themeChanged();
 }

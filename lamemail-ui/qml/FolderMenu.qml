@@ -116,7 +116,7 @@ Popup {
                     color: row.here ? Theme.accent : Qt.alpha(Theme.muted, row.usable ? 1 : 0.6)
                 }
 
-                Text {
+                PlainText {
                     anchors.left: kindIcon.right
                     anchors.leftMargin: 10
                     anchors.right: syncIcon.left
@@ -124,7 +124,6 @@ Popup {
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.modelData.label
                     color: row.usable ? Theme.foregroundBright : Theme.muted
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
                     elide: Text.ElideRight
                 }
@@ -155,14 +154,13 @@ Popup {
             flickable: list
         }
 
-        Text {
+        PlainText {
             anchors.top: search.bottom
             anchors.topMargin: 12
             anchors.horizontalCenter: parent.horizontalCenter
             visible: menu.rows.length === 0 && menu.query.length > 0
             text: Strings.noFolder
             color: Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize
         }
     }

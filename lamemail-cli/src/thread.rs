@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::i18n::{fill, t};
 use crate::kind;
 use crate::list::{self, Located};
-use crate::message::{Addr, MailFile};
+use crate::message::{self, Addr, MailFile};
 use crate::settings::Settings;
 use crate::show::{self, Message};
 use crate::{output, settings};
@@ -145,12 +145,7 @@ fn includes(set: &BTreeMap<String, Addr>, wanted: &BTreeSet<String>) -> bool {
 }
 
 fn chronological(mails: &mut [Mail]) {
-    mails.sort_by(|a, b| {
-        a.located
-            .time
-            .cmp(&b.located.time)
-            .then(a.located.uid.cmp(&b.located.uid))
-    });
+    mails.sort_by_cached_key(|mail| message::moment(&mail.file.received, mail.file.uid));
 }
 
 fn parents(mails: &[Mail]) -> Vec<Option<usize>> {

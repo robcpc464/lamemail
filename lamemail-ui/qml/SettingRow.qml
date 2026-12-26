@@ -30,30 +30,27 @@ Item {
         anchors.verticalCenter: line.verticalCenter
         spacing: 3
 
-        Text {
+        PlainText {
             width: parent.width
             text: row.title
             color: Theme.foreground
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize + 1
             elide: Text.ElideRight
         }
 
-        Text {
+        PlainText {
             width: parent.width
             visible: text.length > 0
             text: row.hint
             color: Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
             wrapMode: Text.Wrap
         }
 
-        Text {
+        PlainText {
             visible: row.link.length > 0
             text: row.link.replace(/^https?:\/\//, "")
             color: Theme.accent
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
 
             HoverHandler {
@@ -75,7 +72,7 @@ Item {
         height: childrenRect.height
     }
 
-    Text {
+    PlainText {
         id: noteText
         anchors.top: line.bottom
         anchors.topMargin: -8
@@ -86,7 +83,6 @@ Item {
         visible: text.length > 0
         text: row.note
         color: Theme.muted
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize - 1
         wrapMode: Text.Wrap
     }

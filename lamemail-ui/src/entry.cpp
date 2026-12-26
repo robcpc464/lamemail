@@ -287,6 +287,11 @@ std::optional<PushResult> pushResultFromJson(const QByteArray& line, QString* er
     };
 }
 
+bool isPushLine(const QByteArray& line)
+{
+    return QJsonDocument::fromJson(line).object().contains(QLatin1String("pushed"));
+}
+
 std::optional<Moved> movedFromJson(const QByteArray& line, QString* error)
 {
     const auto parsed = object(line, "path", error);

@@ -1,8 +1,8 @@
 #pragma once
 
+#include "commandmodel.h"
 #include "entry.h"
 
-#include <QAbstractListModel>
 #include <QHash>
 #include <QList>
 #include <QString>
@@ -14,11 +14,9 @@
 
 QVariantList folderTree(QVariantList folders);
 
-class Accounts : public QAbstractListModel {
+class Accounts : public CommandModel {
     Q_OBJECT
     QML_ELEMENT
-    Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
-    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(QStringList ids READ ids NOTIFY idsChanged)
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY changed)
     Q_PROPERTY(QVariantMap senders READ senders NOTIFY changed)
@@ -46,14 +44,12 @@ public:
         FoldersRole,
     };
 
-    using QAbstractListModel::QAbstractListModel;
+    using CommandModel::CommandModel;
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    bool loading() const { return m_loading; }
-    QString error() const { return m_error; }
     QStringList ids() const;
     QVariantMap colors() const { return byId(&Account::color); }
     QVariantMap senders() const { return byId(&Account::from); }
@@ -78,8 +74,6 @@ public:
     Q_INVOKABLE void remove(const QString& id, bool purge);
 
 signals:
-    void loadingChanged();
-    void errorChanged();
     void idsChanged();
     void changed();
     void addFinished(bool ok, const QString& id, const QString& message);
@@ -107,12 +101,7 @@ private:
         bool reloadAfter, std::function<void(bool ok, const QString& line)> done = { });
     void setStatus(const QString& id, const Status& status);
     void replace(QList<Account> rows);
-    void setLoading(bool loading);
-    void setError(const QString& error);
 
     QList<Account> m_rows;
     QHash<QString, Status> m_status;
-    bool m_loading = false;
-    bool m_pending = false;
-    QString m_error;
 };

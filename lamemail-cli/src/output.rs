@@ -12,6 +12,10 @@ pub fn stdout(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<()
     }
 }
 
+pub fn line(text: &str) {
+    stdout(|out| writeln!(out, "{text}")).ok();
+}
+
 pub fn json_line<T: Serialize>(out: &mut dyn Write, value: &T) -> io::Result<()> {
     let text = serde_json::to_string(value).map_err(io::Error::other)?;
     writeln!(out, "{text}")

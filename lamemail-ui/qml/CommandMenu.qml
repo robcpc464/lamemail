@@ -68,14 +68,14 @@ Rectangle {
                         color: row.index === menu.current ? Theme.accent : Qt.alpha(Theme.muted, row.usable ? 1 : 0.6)
                     }
 
-                    Text {
+                    PlainText {
                         anchors.verticalCenter: parent.verticalCenter
                         text: "/" + row.modelData.name
                         color: row.usable ? Theme.foregroundBright : Theme.muted
                         font: names.font
                     }
 
-                    Text {
+                    PlainText {
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.modelData.label
                         color: Qt.alpha(Theme.muted, row.usable ? 1 : 0.6)

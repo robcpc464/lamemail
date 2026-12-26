@@ -21,7 +21,7 @@ bool differs(const Entry& a, const Entry& b)
 }
 
 Feed::Feed(QObject* parent)
-    : QAbstractListModel(parent)
+    : CommandModel(parent)
 {
     m_clock.start();
 }
@@ -124,7 +124,7 @@ QHash<int, QByteArray> Feed::roleNames() const
 void Feed::reload()
 {
     m_started = true;
-    if (m_loading) {
+    if (loading()) {
         m_pending = true;
         return;
     }
@@ -139,7 +139,8 @@ void Feed::reload()
         this, arguments,
         [this, arguments](const lamemail::Outcome& outcome) {
             read(outcome.out, true);
-            const bool stale = !m_jobs.isEmpty();
+            const bool stale = busy();
+            const bool sameList = arguments == m_shown;
             if (!outcome.ok) {
                 m_incoming.clear();
                 if (m_streaming && !m_rows.empty())
@@ -150,11 +151,13 @@ void Feed::reload()
                 m_reloadAfterJobs = true;
             } else {
                 if (!m_streaming)
-                    merge(std::exchange(m_incoming, { }), arguments == m_shown);
+                    merge(std::exchange(m_incoming, { }), sameList);
                 m_shown = arguments;
             }
             setLoading(false);
             updateCounts();
+            if (outcome.ok && !stale && !sameList)
+                emit relisted();
             if (m_pending && !stale)
                 reload();
         },
@@ -165,7 +168,7 @@ QStringList Feed::listArguments() const
 {
     QStringList arguments { QStringLiteral("list"), QStringLiteral("--json") };
     if (!m_query.trimmed().isEmpty()) {
-        arguments << QStringLiteral("--search") << m_query;
+        arguments << QStringLiteral("--search=") + m_query;
     } else {
         for (const QString& kind : m_kinds)
             arguments << QStringLiteral("--kind") << kind;
@@ -255,6 +258,16 @@ QString Feed::subject(const QString& path) const
     return at < qsizetype(m_rows.size()) ? m_rows[at].entry.subject : QString();
 }
 
+QString Feed::pathOf(const QString& messageId, const QString& account) const
+{
+    if (messageId.isEmpty())
+        return { };
+    const auto found = std::ranges::find_if(m_rows, [&](const Row& row) {
+        return row.entry.messageId == messageId && row.entry.account == account;
+    });
+    return found == m_rows.end() ? QString() : found->entry.path;
+}
+
 QStringList Feed::paths(const QString& kind) const
 {
     QStringList paths;
@@ -268,8 +281,10 @@ QStringList Feed::paths(const QString& kind) const
 void Feed::enqueue(const Job& job)
 {
     m_jobs.append(job);
-    if (m_jobs.size() == 1)
-        runJob();
+    if (m_jobs.size() > 1)
+        return;
+    emit busyChanged();
+    runJob();
 }
 
 void Feed::runJob()
@@ -284,9 +299,12 @@ void Feed::runJob()
         } else if (job.command.constFirst() == QLatin1String("move")) {
             settleMove(job.command.constLast(), outcome.out);
         }
-        if (!m_jobs.isEmpty())
+        if (busy()) {
             runJob();
-        else if (std::exchange(m_reloadAfterJobs, false))
+            return;
+        }
+        emit busyChanged();
+        if (std::exchange(m_reloadAfterJobs, false))
             reload();
     });
 }
@@ -480,26 +498,10 @@ void Feed::updateCounts()
     }
 }
 
-void Feed::setLoading(bool loading)
-{
-    if (m_loading == loading)
-        return;
-    m_loading = loading;
-    emit loadingChanged();
-}
-
 void Feed::setStreaming(bool streaming)
 {
     if (m_streaming == streaming)
         return;
     m_streaming = streaming;
     emit streamingChanged();
-}
-
-void Feed::setError(const QString& error)
-{
-    if (m_error == error)
-        return;
-    m_error = error;
-    emit errorChanged();
 }

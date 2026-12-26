@@ -12,7 +12,8 @@ Both are welcome as issues.
 
 A bug report is most useful with:
 
-- the commit you built (`git rev-parse --short HEAD`)
+- the version (`lamemail --version`), for a build of your own the commit
+  (`git rev-parse --short HEAD`)
 - your distribution and, for the UI, the Qt version (`qmake6 -query
   QT_VERSION`)
 - what you did, what happened and what you expected

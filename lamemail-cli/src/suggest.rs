@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
@@ -9,7 +10,7 @@ use serde::Serialize;
 use crate::ai::{self, Prompt, cut};
 use crate::i18n::{fill, t};
 use crate::kind::{self, Kind};
-use crate::message::{Addr, MailFile};
+use crate::message::{self, Addr, MailFile};
 use crate::settings::Settings;
 use crate::show::{self, Message};
 use crate::thread::{self, Entry};
@@ -458,7 +459,7 @@ fn found(
     let mut hits = list::one_copy(hits, |(located, file)| {
         Some((file.message_id.clone()?, kind::rank(false, located.kind)))
     });
-    hits.sort_by(|(a, _), (b, _)| b.time.cmp(&a.time).then(b.uid.cmp(&a.uid)));
+    hits.sort_by_cached_key(|(_, file)| Reverse(message::moment(&file.received, file.uid)));
     Ok(hits
         .into_iter()
         .map(|(located, file)| show::message(file, located, &mine))

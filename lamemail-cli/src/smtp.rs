@@ -1,17 +1,33 @@
+use std::fmt;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 use tokio_rustls::client::TlsStream;
 
-use crate::net::{self, Refused, timed};
+use crate::net::{self, KeptOpen, Refused};
 
 const IMPLICIT_TLS_PORT: u16 = 465;
 const MAX_LINE: u64 = 4096;
 const MAX_LINES: usize = 100;
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const FAREWELL_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+pub struct Postponed(pub String);
+
+impl fmt::Display for Postponed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Postponed {}
 
 pub struct Login<'a> {
     pub host: &'a str,
@@ -32,7 +48,7 @@ struct Reply {
 }
 
 struct Client<S> {
-    stream: BufReader<S>,
+    stream: BufReader<KeptOpen<S>>,
 }
 
 pub async fn check(login: &Login<'_>) -> Result<()> {
@@ -49,10 +65,11 @@ pub async fn send(login: &Login<'_>, envelope: &Envelope<'_>) -> Result<()> {
 }
 
 pub fn is_address(address: &str) -> bool {
-    address.contains('@')
-        && !address
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>')
+    let odd = |c: char| c.is_whitespace() || c.is_control() || "<>,;:".contains(c);
+    address
+        .rsplit_once('@')
+        .is_some_and(|(person, domain)| !person.is_empty() && !domain.is_empty())
+        && !address.contains(odd)
 }
 
 async fn open(login: &Login<'_>) -> Result<Client<TlsStream<TcpStream>>> {
@@ -136,8 +153,8 @@ fn parse_line(line: &str) -> Option<(u16, bool, &str)> {
     }
 }
 
-impl std::fmt::Display for Reply {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Reply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.code, self.lines.join(" ").trim())
     }
 }
@@ -145,7 +162,7 @@ impl std::fmt::Display for Reply {
 impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     fn new(stream: S) -> Client<S> {
         Client {
-            stream: BufReader::new(stream),
+            stream: BufReader::new(KeptOpen::new(stream)),
         }
     }
 
@@ -153,7 +170,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         if !self.stream.buffer().is_empty() {
             bail!("STARTTLS: the server sent data before the TLS handshake");
         }
-        Ok(self.stream.into_inner())
+        Ok(self.stream.into_inner().into_inner())
     }
 
     async fn greeting(&mut self) -> Result<()> {
@@ -208,6 +225,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         }
         self.transact("DATA", "DATA", 3).await?;
         self.write("DATA", &dot_stuffed(envelope.message)).await?;
+        self.stream.get_mut().wait_at_most(Some(DELIVERY_TIMEOUT));
         self.accepted("DATA", 2).await
     }
 
@@ -221,12 +239,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         match reply.code / 100 {
             got if got == class => Ok(()),
             5 => Err(Refused(format!("{what}: {reply}")).into()),
-            _ => bail!("{what}: {reply}"),
+            _ => Err(Postponed(format!("{what}: {reply}")).into()),
         }
     }
 
     async fn quit(&mut self) {
-        let _ = self.command("QUIT", "QUIT", 2).await;
+        let _ = timeout(FAREWELL_TIMEOUT, self.write("QUIT", b"QUIT\r\n")).await;
     }
 
     async fn command(&mut self, line: &str, what: &str, class: u16) -> Result<Reply> {
@@ -244,11 +262,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     async fn write(&mut self, what: &str, bytes: &[u8]) -> Result<()> {
         let stream = self.stream.get_mut();
-        timed(what, async {
+        async {
             stream.write_all(bytes).await?;
             stream.flush().await
-        })
-        .await?
+        }
+        .await
         .with_context(|| what.to_string())
     }
 
@@ -256,16 +274,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         let mut lines = Vec::new();
         loop {
             let mut raw = Vec::new();
-            timed(
-                what,
-                (&mut self.stream)
-                    .take(MAX_LINE)
-                    .read_until(b'\n', &mut raw),
-            )
-            .await?
-            .with_context(|| what.to_string())?;
+            (&mut self.stream)
+                .take(MAX_LINE)
+                .read_until(b'\n', &mut raw)
+                .await
+                .with_context(|| what.to_string())?;
             if !raw.ends_with(b"\n") {
-                bail!("{what}: the server closed the connection or sent an overlong line");
+                bail!("{what}: the server sent an overlong line");
             }
             let text = String::from_utf8_lossy(&raw);
             let line = text.trim_end_matches(['\r', '\n']);
@@ -361,7 +376,6 @@ mod tests {
             server.expect(".").await;
             server.say("250 queued\r\n").await;
             server.expect("QUIT").await;
-            server.say("221 bye\r\n").await;
         };
         let session = async move {
             client.greeting().await.unwrap();

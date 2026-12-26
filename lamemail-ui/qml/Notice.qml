@@ -37,19 +37,17 @@ Item {
                 width: parent.width - 30
                 spacing: 4
 
-                Text {
+                PlainText {
                     text: notice.title
                     color: Theme.foregroundBright
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize + 1
                     font.bold: true
                 }
 
-                Text {
+                PlainText {
                     width: parent.width
                     text: notice.text
                     color: Theme.foreground
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
                     wrapMode: Text.Wrap
                     lineHeight: 1.15

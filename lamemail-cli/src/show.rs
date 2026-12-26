@@ -337,7 +337,7 @@ pub fn write_text(out: &mut dyn Write, message: &Message) -> io::Result<()> {
     if message.body_source == BodySource::None {
         writeln!(out, "{}", texts.show_no_text)?;
     } else {
-        write!(out, "{}", message.body)?;
+        write!(out, "{}", message::printable(&message.body))?;
         if !message.body.ends_with('\n') {
             writeln!(out)?;
         }
@@ -351,7 +351,7 @@ fn header(out: &mut dyn Write, width: usize, label: &str, value: &str) -> io::Re
     } else {
         format!("{label}:")
     };
-    writeln!(out, "{label:<width$}{value}")
+    writeln!(out, "{label:<width$}{}", message::printable(value))
 }
 
 pub fn people(addrs: &[Addr]) -> String {

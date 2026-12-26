@@ -12,23 +12,21 @@ namespace {
 
 constexpr qsizetype longLinkChars = 60;
 constexpr qsizetype shownLinkChars = 50;
+constexpr qsizetype widestColumn = 80;
 constexpr char16_t ellipsis = u'\u2026';
 
 QString clock(const QDateTime& when) { return when.toString(QStringLiteral("HH:mm")); }
 
-bool endsInPunctuation(const QString& url)
+QString withoutTrailingPunctuation(const QString& url)
 {
-    const QChar last = url.back();
-    if (last == u')')
-        return url.count(u'(') < url.count(u')');
-    return QStringLiteral(".,;:!?'*]}~").contains(last);
-}
-
-QString withoutTrailingPunctuation(QString url)
-{
-    while (!url.isEmpty() && endsInPunctuation(url))
-        url.chop(1);
-    return url;
+    qsizetype unopened = url.count(u')') - url.count(u'(');
+    qsizetype end = url.size();
+    for (; end > 0; --end) {
+        const QChar last = url.at(end - 1);
+        if (last == u')' ? unopened-- <= 0 : !QStringLiteral(".,;:!?'*]}~").contains(last))
+            break;
+    }
+    return url.first(end);
 }
 
 QUrl target(const QString& address)
@@ -72,7 +70,8 @@ QString anchor(const QString& address, const QString& shown, const QString& kind
 std::optional<Anchor> labelledAnchor(const QRegularExpressionMatch& match, QStringList& shortened)
 {
     const QUrl url(match.captured(u"target"));
-    const QString where = url.scheme() == QLatin1String("mailto") ? url.path() : url.host();
+    const QString where
+        = url.scheme() == QLatin1String("mailto") ? url.path() : url.host(QUrl::FullyEncoded);
     if (!url.isValid() || where.isEmpty())
         return std::nullopt;
     const QString address = url.toString(QUrl::FullyEncoded);
@@ -198,7 +197,7 @@ void appendTable(LinkedText& linked, const QStringList& lines)
                 linked.shortened += cell.shortened;
                 if (row.size() == widths.size())
                     widths.append(0);
-                widths[row.size()] = std::max(widths.at(row.size()), width);
+                widths[row.size()] = std::max(widths.at(row.size()), std::min(width, widestColumn));
                 row.append({ cell.html, width });
             }
         }
@@ -216,7 +215,8 @@ void appendTable(LinkedText& linked, const QStringList& lines)
         const QList<Cell>& row = rows.at(at);
         for (qsizetype column = 0; column < row.size(); ++column) {
             const Cell& cell = row.at(column);
-            linked.html += u' ' + cell.html + QString(widths.at(column) - cell.width, u' ')
+            linked.html += u' ' + cell.html
+                + QString(std::max<qsizetype>(0, widths.at(column) - cell.width), u' ')
                 + QStringLiteral(" |");
         }
     }
@@ -255,6 +255,14 @@ QString people(const QList<Addr>& list, QString (*format)(const Addr&))
     for (const Addr& addr : list)
         names.append(format(addr));
     return names.join(QStringLiteral(", "));
+}
+
+QString accountLines(const QMap<QString, QString>& messages)
+{
+    QStringList lines;
+    for (const auto& [account, message] : messages.asKeyValueRange())
+        lines.append(account.isEmpty() ? message : account + QStringLiteral(": ") + message);
+    return lines.join(QLatin1Char('\n'));
 }
 
 std::optional<QDateTime> parseTime(const QString& received)

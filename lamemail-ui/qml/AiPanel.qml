@@ -62,7 +62,7 @@ Rectangle {
                 }
             }
 
-            Text {
+            PlainText {
                 id: headline
                 anchors.left: sparkle.right
                 anchors.leftMargin: 8
@@ -73,7 +73,6 @@ Rectangle {
                                     : panel.asking ? Strings.aiAsks.replace("{}", panel.question)
                                                    : panel.report?.summary ?? ""
                 color: panel.reporting ? Theme.foreground : Theme.foregroundBright
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize - 1
                 wrapMode: panel.asking ? Text.Wrap : Text.NoWrap
                 elide: panel.asking ? Text.ElideNone : Text.ElideRight
@@ -85,12 +84,11 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 10
 
-                Text {
+                PlainText {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: !panel.reporting
                     text: Strings.aiStop
                     color: Theme.muted
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize - 2
                 }
 
@@ -193,11 +191,10 @@ Rectangle {
                             width: sections.width
                             spacing: 2
 
-                            Text {
+                            PlainText {
                                 width: section.width
                                 text: section.modelData.title
                                 color: Theme.foregroundBright
-                                font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontSize - 1
                                 font.bold: true
                                 elide: Text.ElideRight
@@ -206,13 +203,12 @@ Rectangle {
                             Repeater {
                                 model: section.modelData.lines
 
-                                Text {
+                                PlainText {
                                     required property string modelData
                                     width: section.width
                                     leftPadding: 10
                                     text: modelData
                                     color: Theme.muted
-                                    font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontSize - 1
                                     wrapMode: Text.Wrap
                                 }

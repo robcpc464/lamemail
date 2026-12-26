@@ -26,6 +26,7 @@ signals:
 private:
     void addTree(const QString& dir);
     void read();
+    void report();
 
     int m_fd = -1;
     QSocketNotifier* m_notifier = nullptr;
@@ -33,6 +34,7 @@ private:
     QString m_mail;
     QString m_theme;
     QTimer m_quiet;
+    QTimer m_latest;
     bool m_mailHit = false;
     bool m_themeHit = false;
 };

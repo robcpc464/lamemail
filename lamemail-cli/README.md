@@ -64,7 +64,8 @@ lamemail send [<id>] [--reply <path>] [--forward <path>] [--all] [--from <addres
               [--attachment [<path>:]<index>...] [--file <path>...] [--json]
                                                    a new mail, a reply or a forward, its text read from stdin: noted at once
 lamemail draft …                                   the same, saved as a draft into the drafts folder
-lamemail discard <id> <message-id> [--json]        delete a saved draft for good with the next push
+lamemail discard <id> <message-id> [--json]        delete a saved draft for good with the next push, or take back a
+                                                   mail that waits to be sent (ids: `journal`)
 lamemail flag <path> <change>                      seen, unseen, flagged, unflagged, answered, forwarded, junk or notjunk:
                                                    noted in the journal at once
 lamemail push [--json]                             send the journal to the server, bundled, and the mail it holds

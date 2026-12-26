@@ -117,7 +117,6 @@ Item {
     }
 
     Item {
-        id: content
         anchors.left: iconBox.right
         anchors.right: parent.right
         anchors.leftMargin: 20
@@ -161,13 +160,12 @@ Item {
                     elide: Text.ElideRight
                 }
 
-                Text {
+                PlainText {
                     id: more
                     anchors.verticalCenter: parent.verticalCenter
                     visible: row.moreRecipients > 0 && !row.dense
                     text: "+" + row.moreRecipients
                     color: Theme.accent
-                    font.family: Theme.fontFamily
                     font.pixelSize: row.textSize
 
                     HoverHandler {
@@ -181,12 +179,11 @@ Item {
                 }
             }
 
-            Text {
+            PlainText {
                 visible: !row.dense
                 width: parent.width
                 text: row.subject.length > 0 ? row.subject : "—"
                 color: row.textColor
-                font.family: Theme.fontFamily
                 font.pixelSize: row.textSize
                 font.italic: row.italic
                 font.strikeout: row.strike
@@ -212,11 +209,10 @@ Item {
                 text: "00.00.0000"
             }
 
-            Text {
+            PlainText {
                 id: timeText
                 text: row.time
                 color: row.seen || row.dim ? Theme.muted : Theme.accent
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize
             }
 

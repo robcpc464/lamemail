@@ -1,8 +1,8 @@
 #pragma once
 
+#include "commandmodel.h"
 #include "entry.h"
 
-#include <QAbstractListModel>
 #include <QByteArray>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -14,14 +14,13 @@
 #include <optional>
 #include <vector>
 
-class Feed : public QAbstractListModel {
+class Feed : public CommandModel {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int unread READ unread NOTIFY unreadChanged)
-    Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(bool streaming READ streaming NOTIFY streamingChanged)
-    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
     Q_PROPERTY(bool flaggedFirst READ flaggedFirst WRITE setFlaggedFirst NOTIFY flaggedFirstChanged)
     Q_PROPERTY(QStringList kinds READ kinds WRITE setKinds NOTIFY kindsChanged)
@@ -62,9 +61,8 @@ public:
 
     int count() const { return m_count; }
     int unread() const { return m_unread; }
-    bool loading() const { return m_loading; }
     bool streaming() const { return m_streaming; }
-    QString error() const { return m_error; }
+    bool busy() const { return !m_jobs.isEmpty(); }
     QString query() const { return m_query; }
     void setQuery(const QString& query);
     bool flaggedFirst() const { return m_flaggedFirst; }
@@ -79,14 +77,15 @@ public:
     Q_INVOKABLE void move(const QString& path, const QString& folder);
     Q_INVOKABLE bool seen(const QString& path) const;
     Q_INVOKABLE QString subject(const QString& path) const;
+    Q_INVOKABLE QString pathOf(const QString& messageId, const QString& account) const;
     Q_INVOKABLE QStringList paths(const QString& kind) const;
 
 signals:
     void countChanged();
     void unreadChanged();
-    void loadingChanged();
     void streamingChanged();
-    void errorChanged();
+    void busyChanged();
+    void relisted();
     void queryChanged();
     void flaggedFirstChanged();
     void kindsChanged();
@@ -133,9 +132,7 @@ private:
     Row row(const Entry& entry, const QDateTime& now, bool fresh) const;
     bool fresh(const Row& row) const;
     void updateCounts();
-    void setLoading(bool loading);
     void setStreaming(bool streaming);
-    void setError(const QString& error);
 
     std::vector<Row> m_rows;
     QList<Job> m_jobs;
@@ -145,12 +142,10 @@ private:
     int m_count = 0;
     int m_unread = 0;
     bool m_started = false;
-    bool m_loading = false;
     bool m_streaming = false;
     bool m_pending = false;
     bool m_reloadAfterJobs = false;
     bool m_flaggedFirst = false;
-    QString m_error;
     QString m_query;
     QStringList m_kinds;
     QStringList m_shown;

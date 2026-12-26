@@ -15,23 +15,21 @@ MenuItem {
     contentItem: Item {
         implicitWidth: label.implicitWidth + keyLabel.implicitWidth + 32
 
-        Text {
+        PlainText {
             id: label
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             text: item.text
             color: item.highlighted ? Theme.foregroundBright : Theme.foreground
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize
         }
 
-        Text {
+        PlainText {
             id: keyLabel
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: Strings.ctrlKey + "+" + item.key
             color: Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
         }
     }

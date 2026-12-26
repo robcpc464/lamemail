@@ -7,18 +7,21 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   BUILD_DAY: 2026/09/01
   BUILD_QT: "6.11"
   APPIMAGE_QT: 6.11.2
+  IMAGE: lamemail-x86_64.AppImage
 
 jobs:
   archive:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     container: archlinux:latest
+    permissions:
+      contents: write
     steps:
       - name: Take every package from Arch's archive of the build day
         run: |
@@ -73,7 +76,13 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       APPIMAGE_EXTRACT_AND_RUN: 1
-      IMAGE: lamemail-x86_64.AppImage
+      AQTINSTALL: 3.3.0
+      LINUXDEPLOY: 1-alpha-20251107-1
+      LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+      LINUXDEPLOY_QT: continuous
+      LINUXDEPLOY_QT_SHA256: cfc1055b2b9dbc08412b579f20990b7b41a17b61beaa5847dc9477c96c9e9617
+      RUNTIME: "20251108"
+      RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
     steps:
       - uses: actions/checkout@v6
         with:
@@ -90,7 +99,7 @@ jobs:
 
       - name: Install Qt as the Qt Company builds it
         run: |
-          pipx install aqtinstall
+          pipx install "aqtinstall==$AQTINSTALL"
           aqt install-qt linux desktop "$APPIMAGE_QT" linux_gcc_64 --outputdir "$RUNNER_TEMP/qt"
           qt="$RUNNER_TEMP/qt/$APPIMAGE_QT/gcc_64"
           [ -e "$qt/bin/qmake6" ] || ln -s qmake "$qt/bin/qmake6"
@@ -104,14 +113,17 @@ jobs:
       - name: Build and pack
         run: ./dev release
 
-      - name: Fetch linuxdeploy and its Qt plugin
+      - name: Fetch linuxdeploy, its Qt plugin and the AppImage runtime, each with the checksum above
         working-directory: ${{ runner.temp }}
         run: |
-          for tool in linuxdeploy linuxdeploy-plugin-qt; do
-            curl -fsSL -O "https://github.com/linuxdeploy/$tool/releases/download/continuous/$tool-x86_64.AppImage"
-          done
+          fetch() {
+            curl -fsSL -o "${1##*/}" "https://github.com/$1"
+            echo "$2  ${1##*/}" | sha256sum --check
+          }
+          fetch "linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY_SHA256"
+          fetch "linuxdeploy/linuxdeploy-plugin-qt/releases/download/$LINUXDEPLOY_QT/linuxdeploy-plugin-qt-x86_64.AppImage" "$LINUXDEPLOY_QT_SHA256"
+          fetch "AppImage/type2-runtime/releases/download/$RUNTIME/runtime-x86_64" "$RUNTIME_SHA256"
           chmod +x linuxdeploy*.AppImage
-          sha256sum linuxdeploy*.AppImage
 
       - name: Pack the AppImage
         env:
@@ -119,6 +131,7 @@ jobs:
           QML_SOURCES_PATHS: ${{ github.workspace }}/lamemail-ui/qml
           LD_LIBRARY_PATH: ${{ env.QT }}/lib
           LDAI_OUTPUT: ${{ env.IMAGE }}
+          LDAI_RUNTIME_FILE: ${{ runner.temp }}/runtime-x86_64
           OUTPUT: ${{ env.IMAGE }}
         run: |
           stage="$RUNNER_TEMP/stage"
@@ -176,8 +189,7 @@ jobs:
           du -sh "$app/usr/lib" "$app/usr/plugins" "$app/usr/qml" || true
           cat "$app/usr/bin/qt.conf" || true
 
-      - name: Keep the AppImage of a trial run
-        if: github.ref_type != 'tag'
+      - name: Keep the AppImage with the run
         uses: actions/upload-artifact@v6
         with:
           name: lamemail-appimage
@@ -201,8 +213,20 @@ jobs:
           [ "$stopped" -eq 124 ]
           ! grep -E 'is not installed|Cannot load library|could not be loaded|Could not find the Qt platform plugin|failed to load component' ui.log
 
+  publish-appimage:
+    if: github.ref_type == 'tag'
+    needs: appimage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: lamemail-appimage
+
       - name: Add the AppImage to the release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" "$IMAGE" "$IMAGE.sha256" --repo "$GITHUB_REPOSITORY"
+        run: |
+          sha256sum --check "$IMAGE.sha256"
+          gh release upload "$GITHUB_REF_NAME" "$IMAGE" "$IMAGE.sha256" --repo "$GITHUB_REPOSITORY"

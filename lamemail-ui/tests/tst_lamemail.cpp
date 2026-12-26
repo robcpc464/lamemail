@@ -421,6 +421,27 @@ exit "$(cat "$dir/code")"
             linked.shortened, QStringList({ shop, QStringLiteral("mailto:news@example.com") }));
     }
 
+    void theHostOfAMarkedLinkIsNeverDecoded()
+    {
+        const QString address = QStringLiteral("https://xn--80ak6aa92e.com/login");
+        QTextDocument document;
+        document.setHtml(linkedText(QStringLiteral("[apple.com](%1)").arg(address)).html);
+        QCOMPARE(document.toPlainText(), QStringLiteral("apple.com (xn--80ak6aa92e.com)"));
+        document.setHtml(linkedText(QStringLiteral("[shop](https://m\u00fcller.example/a)")).html);
+        QCOMPARE(document.toPlainText(), QStringLiteral("shop (xn--mller-kva.example)"));
+    }
+
+    void aLongRunOfClosingParenthesesIsCutAtOnce()
+    {
+        const QString address = QStringLiteral("http://example.com/(a)");
+        QElapsedTimer clock;
+        clock.start();
+        const LinkedText linked = linkedText(address + QString(200000, u')'));
+        QVERIFY(clock.elapsed() < 2000);
+        QVERIFY(linked.html.contains(QStringLiteral("href=\"%1\"").arg(address)));
+        QVERIFY(linked.shortened.isEmpty());
+    }
+
     void longLinksAreShortenedBehindTheirHost()
     {
         const QString query = QStringLiteral("?token=") + QString(80, u'x');
@@ -482,6 +503,18 @@ exit "$(cat "$dir/code")"
                     QString(51, u' '), shown));
         QCOMPARE(anchors(document), QStringList({ longLink + QStringLiteral(" = ") + shown }));
         QCOMPARE(linked.shortened, QStringList({ longLink }));
+    }
+
+    void aLongCellDoesNotWidenEveryRow()
+    {
+        const QString lengthy(300, u'x');
+        QTextDocument document;
+        document.setHtml(
+            linkedText(QStringLiteral("| A | B |\n|---|---|\n| %1 | 1 |\n| b | 2 |").arg(lengthy))
+                .html);
+        QCOMPARE(document.toPlainText(),
+            QStringLiteral("| A%1 | B |\n|%2|---|\n| %3 | 1 |\n| b%1 | 2 |")
+                .arg(QString(79, u' '), QString(82, u'-'), lengthy));
     }
 
     void mailtoLinksAskForANewMail()
@@ -692,7 +725,7 @@ exit "$(cat "$dir/code")"
         feed.setQuery(QStringLiteral("jane doe"));
         QVERIFY(QTest::qWaitFor([&] { return !feed.loading(); }));
         QCOMPARE(changed.count(), 1);
-        QVERIFY(read(args).endsWith("list\n--json\n--search\njane doe\n"));
+        QVERIFY(read(args).endsWith("list\n--json\n--search=jane doe\n"));
         QCOMPARE(subjects(feed), QStringList({ "c", "b" }));
         QVERIFY(!feed.data(feed.index(0), Feed::FreshRole).toBool());
         feed.setQuery(QStringLiteral("jane doe"));
@@ -703,7 +736,7 @@ exit "$(cat "$dir/code")"
         clock.start();
         load(feed);
         QVERIFY(clock.elapsed() >= 1000 || feed.data(feed.index(0), Feed::FreshRole).toBool());
-        QVERIFY(read(args).endsWith("--search\njane doe\n"));
+        QVERIFY(read(args).endsWith("--search=jane doe\n"));
 
         answer(mails({ "d", "c", "b", "a" }));
         feed.setQuery(QStringLiteral("  "));
@@ -711,6 +744,57 @@ exit "$(cat "$dir/code")"
         QVERIFY(read(args).endsWith("list\n--json\n"));
         QCOMPARE(subjects(feed), QStringList({ "d", "c", "b", "a" }));
         QVERIFY(!feed.data(feed.index(3), Feed::FreshRole).toBool());
+    }
+
+    void feedSearchesForWordsThatStartWithAMinus()
+    {
+        Feed feed;
+        answer(mails({ "a" }));
+        load(feed);
+        QSignalSpy relisted(&feed, &Feed::relisted);
+        load(feed);
+        QCOMPARE(relisted.count(), 0);
+        feed.setQuery(QStringLiteral("-5%"));
+        QVERIFY(QTest::qWaitFor([&] { return !feed.loading(); }));
+        QVERIFY(
+            read(m_fake.filePath(QStringLiteral("args"))).endsWith("list\n--json\n--search=-5%\n"));
+        QCOMPARE(relisted.count(), 1);
+        answer({ });
+    }
+
+    void feedIsBusyUntilEveryMoveIsNoted()
+    {
+        Feed feed;
+        answer(mails({ "a", "b" }));
+        load(feed);
+        const QStringList paths { feed.data(feed.index(0), Feed::PathRole).toString(),
+            feed.data(feed.index(1), Feed::PathRole).toString() };
+        QSignalSpy busy(&feed, &Feed::busyChanged);
+        QSignalSpy failed(&feed, &Feed::actionFailed);
+        answer({ }, 1, "lamemail: no\n");
+        QVERIFY(!feed.busy());
+        for (const QString& path : paths)
+            feed.move(path, QStringLiteral("trash"));
+        QVERIFY(feed.busy());
+        QTRY_VERIFY(!feed.busy());
+        QCOMPARE(failed.count(), 2);
+        QCOMPARE(busy.count(), 2);
+        QVERIFY(QTest::qWaitFor([&] { return !feed.loading(); }));
+        answer({ });
+    }
+
+    void feedKnowsTheNewPathOfAMessage()
+    {
+        Feed feed;
+        answer(mails({ "a", "b" }));
+        load(feed);
+        const QString account = QStringLiteral("private");
+        QCOMPARE(feed.pathOf(QStringLiteral("b@example.com"), account),
+            feed.data(feed.index(1), Feed::PathRole).toString());
+        QVERIFY(feed.pathOf(QStringLiteral("b@example.com"), QStringLiteral("work")).isEmpty());
+        QVERIFY(feed.pathOf(QStringLiteral("c@example.com"), account).isEmpty());
+        QVERIFY(feed.pathOf({ }, account).isEmpty());
+        answer({ });
     }
 
     void feedListsItsKindsButSearchesEveryKind()
@@ -739,7 +823,7 @@ exit "$(cat "$dir/code")"
         answer(mails({ "d" }));
         feed.setQuery(QStringLiteral("jane"));
         QVERIFY(QTest::qWaitFor([&] { return !feed.loading(); }));
-        QVERIFY(read(args).endsWith("list\n--json\n--search\njane\n"));
+        QVERIFY(read(args).endsWith("list\n--json\n--search=jane\n"));
     }
 
     void feedPinsStarredMailAndMovesRowsWithoutGlow()
@@ -997,6 +1081,28 @@ exit "$(cat "$dir/code")"
         QCOMPARE(finished.last().at(2).toString(), QStringLiteral("another sync is running"));
     }
 
+    void syncerPassesOnWhatAPushReported()
+    {
+        Syncer syncer;
+        QSignalSpy finished(&syncer, &Syncer::finished);
+        QSignalSpy pushed(&syncer, &Syncer::pushed);
+        const QByteArray line
+            = R"({"account":"private","pushed":0,"dropped":[{"message_id":"m@example.com","reason":"refused"}],"sent":[],"error":"try later"})";
+        answer(line
+            + "\n"
+              R"({"account":"private","new":1,"removed":0,"updated":0})"
+              "\n");
+        syncer.sync();
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(pushed.count(), 1);
+        QCOMPARE(pushed.first().at(0).toByteArray(), line);
+        QVERIFY(finished.first().at(0).toBool());
+        const QVariantMap counts = finished.first().at(1).toMap();
+        QCOMPARE(counts.value(QStringLiteral("accounts")).toInt(), 1);
+        QCOMPARE(counts.value(QStringLiteral("failed")).toInt(), 0);
+        answer({ });
+    }
+
     void syncerCatchesUpOnASyncAskedForWhileRunning()
     {
         Syncer syncer;
@@ -1094,6 +1200,54 @@ exit "$(cat "$dir/code")"
         QTRY_VERIFY(watch.syncing().isEmpty());
         QVERIFY(watch.progress().isEmpty());
         QVERIFY(read(m_fake.filePath(QStringLiteral("log"))).contains("watch\n--json\nstdin:"));
+        answer({ });
+    }
+
+    void mailWatchPassesOnWhatAPushReported()
+    {
+        MailWatch watch;
+        QSignalSpy pushed(&watch, &MailWatch::pushed);
+        QSignalSpy synced(&watch, &MailWatch::synced);
+        const QByteArray line
+            = R"({"account":"private","pushed":1,"dropped":[],"sent":[],"error":"try later"})";
+        answer(R"({"account":"private","syncing":true})"
+               "\n"
+            + line
+            + "\n"
+              R"({"account":"private","new":0,"removed":0,"updated":0,"arrived":[]})"
+              "\n");
+        watch.start();
+        QTRY_COMPARE(synced.count(), 1);
+        QCOMPARE(pushed.count(), 1);
+        QCOMPARE(pushed.first().at(0).toByteArray(), line);
+        QVERIFY(watch.failing().isEmpty());
+        answer({ });
+    }
+
+    void journalKeepsTheFailureOfEveryAccountApart()
+    {
+        Journal journal;
+        QSignalSpy dropped(&journal, &Journal::dropped);
+        QSignalSpy sent(&journal, &Journal::sent);
+        const auto pushed = [](const char* account, const char* rest) {
+            return QStringLiteral(R"({"account":"%1","pushed":0,%2})")
+                .arg(QLatin1String(account), QLatin1String(rest))
+                .toUtf8();
+        };
+        journal.take(pushed("private", R"("dropped":[],"sent":[],"error":"try later")"));
+        journal.take(pushed("work", R"("dropped":[],"sent":[],"error":"no SMTP server")"));
+        QCOMPARE(journal.failure(), QStringLiteral("private: try later\nwork: no SMTP server"));
+        journal.take(pushed("work",
+            R"("dropped":[{"message_id":"m@example.com","reason":"refused"}],"sent":[{"account":"work","message_id":"n@example.com","to":[],"cc":[],"bcc":[]}])"));
+        QCOMPARE(journal.failure(), QStringLiteral("private: try later"));
+        QCOMPARE(dropped.count(), 1);
+        QCOMPARE(dropped.first().at(1).toString(), QStringLiteral("m@example.com"));
+        QCOMPARE(sent.count(), 1);
+        answer(R"({"account":"work","pushed":0,"dropped":[],"sent":[]})"
+               "\n");
+        journal.push();
+        QTRY_VERIFY(!journal.pushing());
+        QVERIFY(journal.failure().isEmpty());
         answer({ });
     }
 
@@ -1263,6 +1417,7 @@ exit "$(cat "$dir/code")"
         QCOMPARE(mail.forwardSubject(), QStringLiteral("Fwd: Offer"));
         QCOMPARE(mail.quote(), QStringLiteral("Jane wrote:\n> Hi\n"));
         QCOMPARE(mail.signature(), QStringLiteral("Me\nexample.com"));
+        QCOMPARE(mail.messageId(), QStringLiteral("o1@example.com"));
         const QVariantMap draft = mail.draft();
         QCOMPARE(
             draft.value(QStringLiteral("draftId")).toString(), QStringLiteral("o1@example.com"));
@@ -1328,6 +1483,23 @@ exit "$(cat "$dir/code")"
         mail.open(QStringLiteral("private/inbox/y-2.json"));
         QVERIFY(mail.subject().isEmpty());
         QVERIFY(QTest::qWaitFor([&] { return !mail.loading(); }));
+    }
+
+    void mailTellsWhenAReplyGoesToAnAddressItDoesNotShow()
+    {
+        const auto redirected = [this](const char* answerTo) {
+            answer(QStringLiteral(
+                R"({"account":"private","path":"private/inbox/x-1.json","from":[{"name":"Paul","address":"paul@example.com"}],"to":[{"name":null,"address":"me@example.com"}],"cc":[],"answer_to":[{"name":"Paul","address":"%1"}]})")
+                    .arg(QLatin1String(answerTo))
+                    .toUtf8());
+            Mail mail;
+            mail.open(QStringLiteral("private/inbox/x-1.json"));
+            return QTest::qWaitFor([&] { return !mail.loading(); }) ? mail.redirected()
+                                                                    : QStringList();
+        };
+        QVERIFY(redirected("Paul@Example.com").isEmpty());
+        QCOMPARE(redirected("paul@evil.example"), QStringList { "paul@evil.example" });
+        answer({ });
     }
 
     void mailOpensAnAttachmentOnceThroughTheCli()
@@ -2382,6 +2554,17 @@ exit "$(cat "$dir/code")"
         write(theme + QStringLiteral("/colors.toml"), "accent = \"#445566\"\n");
         QTRY_COMPARE(themeChanged.count(), 1);
         QCOMPARE(changed.count(), 3);
+
+        QElapsedTimer clock;
+        clock.start();
+        const QString busy
+            = mail.filePath(QStringLiteral("private/inbox/2026-09-15_1432-c-3.json"));
+        while (changed.count() == 3 && clock.elapsed() < 5000) {
+            write(busy, "{}");
+            QTest::qWait(100);
+        }
+        QCOMPARE(changed.count(), 4);
+        QVERIFY(clock.elapsed() >= 1500);
     }
 
     void lightAndDarkReplaceTheOmarchyTheme()

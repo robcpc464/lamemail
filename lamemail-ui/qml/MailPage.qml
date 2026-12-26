@@ -7,7 +7,11 @@ import Lamemail
 View {
     id: page
     readonly property color tint: Theme[mail.color] ?? Theme.accent
-    readonly property string account: mail.account
+    readonly property alias account: mail.account
+    readonly property alias path: mail.path
+    readonly property alias messageId: mail.messageId
+    readonly property bool lost: mail.error.length > 0
+    readonly property bool stranded: lost && account.length > 0 && composer.draftId.length === 0 && composer.text.trim().length > 0
     property var drafts: ({})
     property bool filled: false
     property bool forwarding: false
@@ -42,10 +46,18 @@ View {
         id: mail
         onChanged: {
             page.inspect()
-            if (page.filled || !page.loaded())
+            if (!page.loaded())
                 return
-            page.filled = true
-            composer.restore(page.answer(composer.text))
+            const before = page.filled || composer.text.trim().length > 0 ? undefined : page.earlierPath()
+            if (before !== undefined) {
+                page.follow(before, mail.path)
+                return
+            }
+            if (!page.filled) {
+                page.filled = true
+                composer.restore(page.answer(composer.text))
+            }
+            page.keepDraft()
         }
         onAttachmentReady: (url) => opener.open(url)
         onAttachmentFailed: (error) => page.failed(error)
@@ -104,7 +116,7 @@ View {
 
     function draft() {
         return Object.assign(composer.draft(), { filled: page.filled, forward: page.forwarding, replyPeople: page.replyPeople,
-                                                 opened: page.opened })
+                                                 opened: page.opened, messageId: mail.messageId })
     }
 
     function keepDraft() {
@@ -153,6 +165,22 @@ View {
         page.filled = draft?.filled === true || page.loaded()
         composer.restore(draft?.filled ? draft : page.answer(draft?.text ?? ""))
         body.contentY = 0
+    }
+
+    function earlierPath() {
+        return Object.keys(page.drafts).find(path => path !== mail.path && path.startsWith(mail.account + "/")
+                                                     && mail.messageId.length > 0 && page.drafts[path].messageId === mail.messageId
+                                                     && page.drafts[path].text.trim().length > 0)
+    }
+
+    function follow(from, to) {
+        const draft = page.drafts[from]
+        delete page.drafts[from]
+        if (draft)
+            page.drafts[to] = Object.assign({}, draft, {
+                attachments: draft.attachments.map(item => item.source === from ? Object.assign({}, item, { source: to }) : item)
+            })
+        page.show(to, false)
     }
 
     function toggleAll() {
@@ -219,12 +247,20 @@ View {
         composer.restore(page.answer(""))
     }
 
+    function takeReply() {
+        const reply = composer.draft()
+        page.forget(mail.path, reply.text)
+        return Object.assign(reply, { attachments: reply.attachments.filter(item => item.path) })
+    }
+
     function continueDraft(path, draft) {
         page.drafts[path] = Object.assign({}, draft, { filled: true })
     }
 
     function restore(path, draft) {
-        if (page.drafts[path])
+        if (mail.path === path)
+            mail.reload()
+        if ((page.drafts[path]?.text ?? "").trim().length > 0)
             return
         page.drafts[path] = Object.assign({}, draft, { filled: true })
         if (mail.path !== path)
@@ -309,26 +345,24 @@ View {
                     width: column.width
                     height: senderText.height
 
-                    Text {
+                    PlainText {
                         id: senderText
                         anchors.left: parent.left
                         anchors.right: timeText.left
                         anchors.rightMargin: 16
                         text: mail.sender
                         color: Theme.foregroundBright
-                        font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize + 2
                         font.bold: true
                         elide: Text.ElideRight
                     }
 
-                    Text {
+                    PlainText {
                         id: timeText
                         anchors.right: parent.right
                         anchors.baseline: senderText.baseline
                         text: mail.time
                         color: Theme.muted
-                        font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize
                     }
                 }
@@ -338,7 +372,7 @@ View {
                     height: Math.max(recipientsText.height, replyAllChip.visible ? replyAllChip.height : 0)
                     visible: mail.recipients.length > 0
 
-                    Text {
+                    PlainText {
                         id: recipientsText
                         anchors.left: parent.left
                         anchors.right: replyAllChip.visible ? replyAllChip.left : parent.right
@@ -346,7 +380,6 @@ View {
                         anchors.verticalCenter: replyAllChip.visible && lineCount === 1 ? parent.verticalCenter : undefined
                         text: Strings.to + "  " + mail.recipients
                         color: Theme.muted
-                        font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize
                         wrapMode: Text.Wrap
                     }
@@ -406,12 +439,11 @@ View {
                     }
                 }
 
-                Text {
+                PlainText {
                     width: column.width
                     visible: mail.error.length > 0
                     text: mail.error
                     color: Theme.red
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize
                     wrapMode: Text.Wrap
                 }
@@ -421,11 +453,10 @@ View {
                     model: mail.parts
                 }
 
-                Text {
+                PlainText {
                     visible: mail.parts.length === 0 && !mail.loading && mail.error.length === 0
                     text: Strings.noText
                     color: Theme.muted
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize + 1
                 }
             }
@@ -555,6 +586,7 @@ View {
             quote: mail.quote
             signature: mail.signature
             replyTo: mail.path
+            redirected: mail.redirected
             onEdited: page.keepDraft()
             onSendRequested: page.send()
             onSaveRequested: page.saveDraft()

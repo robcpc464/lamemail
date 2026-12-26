@@ -8,11 +8,10 @@ ToolTip {
 
     delay: 200
 
-    contentItem: Text {
+    contentItem: PlainText {
         id: label
         text: tip.text
         color: Theme.foreground
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize
     }
 

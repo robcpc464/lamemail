@@ -35,7 +35,7 @@ Rectangle {
         tint: header.tint
     }
 
-    Text {
+    PlainText {
         anchors.left: tagItem.visible ? tagItem.right : backButton.right
         anchors.leftMargin: tagItem.visible ? 12 : 10
         anchors.right: actionRow.left
@@ -43,7 +43,6 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         text: header.title
         color: Theme.foregroundBright
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize + 5
         font.bold: true
         elide: Text.ElideRight

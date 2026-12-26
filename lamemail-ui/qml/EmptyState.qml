@@ -21,7 +21,7 @@ Column {
         opacity: 0.5
     }
 
-    Text {
+    PlainText {
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
         text: empty.error.length > 0 ? Strings.noAccounts
@@ -29,7 +29,6 @@ Column {
               : empty.kind.length > 0 ? Strings.emptyKind.replace("{}", Styles.kindLabel(empty.kind))
               : Strings.empty
         color: Theme.muted
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize + 1
         wrapMode: Text.Wrap
     }
@@ -43,24 +42,22 @@ Column {
         color: Theme.surface
         opacity: 0.8
 
-        Text {
+        PlainText {
             id: commands
             anchors.centerIn: parent
             text: Strings.commands
             color: Theme.foreground
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize
             lineHeight: 1.4
         }
     }
 
-    Text {
+    PlainText {
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
         text: Strings.shortcuts
         color: Theme.muted
         opacity: 0.7
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize - 1
         wrapMode: Text.Wrap
     }

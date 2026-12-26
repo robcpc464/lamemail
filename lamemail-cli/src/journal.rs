@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
-use crate::compose::Outgoing;
+use crate::compose::{Original, Outgoing};
 use crate::flag::Change;
 use crate::i18n::{fill, t};
 use crate::imap::Folder;
@@ -94,20 +94,39 @@ pub struct Outbound {
 }
 
 impl Outbound {
+    fn is(&self, purpose: Purpose, account: &str, message_id: &str) -> bool {
+        self.purpose == purpose && self.account == account && self.mail.message_id == message_id
+    }
+
     fn is_draft(&self, account: &str, message_id: &str) -> bool {
-        self.purpose == Purpose::Draft
-            && self.account == account
-            && self.mail.message_id == message_id
+        self.is(Purpose::Draft, account, message_id)
+    }
+
+    fn is_unsent(&self, account: &str, message_id: &str) -> bool {
+        self.is(Purpose::Send, account, message_id) && !self.sent
     }
 }
 
-#[derive(Default, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct Pushed {
     pub pushed: usize,
     pub dropped: Vec<Dropped>,
     pub sent: Vec<Sent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl Pushed {
+    pub fn fail(&mut self, reason: String) {
+        self.error = Some(match self.error.take() {
+            Some(earlier) => format!("{earlier}\n{reason}"),
+            None => reason,
+        });
+    }
+
+    pub fn is_worth_a_line(&self) -> bool {
+        !self.dropped.is_empty() || !self.sent.is_empty() || self.error.is_some()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -126,18 +145,29 @@ impl Dropped {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct PushLine {
+    pub account: String,
+    #[serde(flatten)]
+    pub pushed: Pushed,
+}
+
+impl PushLine {
+    pub fn text(&self) -> String {
+        let pushed = &self.pushed;
+        let mut lines = vec![fill(t().push_done, &[&self.account, &pushed.pushed])];
+        lines.extend(pushed.sent.iter().flat_map(Sent::lines));
+        lines.extend(pushed.dropped.iter().map(Dropped::text));
+        lines.extend(pushed.error.clone());
+        lines.join("\n")
+    }
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
-enum PushLine {
-    Done {
-        account: String,
-        #[serde(flatten)]
-        pushed: Pushed,
-    },
-    Failed {
-        account: String,
-        error: String,
-    },
+enum Line {
+    Pushed(PushLine),
+    Failed { account: String, error: String },
 }
 
 #[derive(Default)]
@@ -208,17 +238,34 @@ pub fn record_outbound(dir: &Path, mut outbound: Outbound) -> Result<Outbound> {
     })
 }
 
-pub fn discard_draft(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Withdrawn {
+    Draft,
+    Mail,
+    Nothing,
+}
+
+pub fn discard(
     dir: &Path,
     account: &str,
     message_id: &str,
     copies: &[String],
     uidvalidity: u32,
-) -> Result<()> {
+) -> Result<Withdrawn> {
     edit(dir, |journal| {
-        journal
-            .outbox
-            .retain(|waiting| !waiting.is_draft(account, message_id));
+        let mut remove = |goes: &dyn Fn(&Outbound) -> bool| {
+            let before = journal.outbox.len();
+            journal.outbox.retain(|waiting| !goes(waiting));
+            journal.outbox.len() < before
+        };
+        let withdrawn =
+            if remove(&|waiting| waiting.is_draft(account, message_id)) || !copies.is_empty() {
+                Withdrawn::Draft
+            } else if remove(&|waiting| waiting.is_unsent(account, message_id)) {
+                Withdrawn::Mail
+            } else {
+                Withdrawn::Nothing
+            };
         for path in copies {
             journal.entries.retain(|entry| &entry.path != path);
             journal.entries.push(Entry {
@@ -229,7 +276,17 @@ pub fn discard_draft(
             });
             journal.next += 1;
         }
+        withdrawn
     })
+}
+
+pub fn sources(dir: &Path, account: &str) -> Result<Vec<Original>> {
+    Ok(read(dir)?
+        .outbox
+        .into_iter()
+        .filter(|waiting| waiting.account == account)
+        .flat_map(|waiting| waiting.mail.originals)
+        .collect())
 }
 
 pub fn waiting_draft(dir: &Path, account: &str, message_id: &str) -> Result<Option<Outgoing>> {
@@ -337,6 +394,14 @@ pub fn distrust_originals(dir: &Path, id: &str) -> Result<()> {
     })
 }
 
+#[cfg(test)]
+pub fn waiting_mail(dir: &Path) -> Vec<(String, bool)> {
+    let outbox = read(dir).unwrap().outbox.into_iter();
+    outbox
+        .map(|waiting| (waiting.mail.message_id, waiting.sent))
+        .collect()
+}
+
 fn read(dir: &Path) -> Result<Journal> {
     Ok(store::read_optional(&dir.join(JOURNAL_FILE))?.unwrap_or_default())
 }
@@ -352,31 +417,35 @@ fn edit<T>(dir: &Path, change: impl FnOnce(&mut Journal) -> T) -> Result<T> {
     Ok(result)
 }
 
-pub async fn push_account(server: &mut Server, dir: &Path, id: &str) -> Result<Pushed> {
+pub async fn push_account(
+    server: &mut Server,
+    dir: &Path,
+    id: &str,
+    pushed: &mut Pushed,
+) -> Result<()> {
     let journal = read(dir)?;
     let mut outbox: Vec<Outbound> = journal
         .outbox
         .into_iter()
         .filter(|outbound| outbound.account == id)
         .collect();
-    let mut pushed = Pushed::default();
     let is_draft = |outbound: &Outbound| outbound.purpose == Purpose::Draft;
     if !server.sends() && !outbox.iter().all(is_draft) {
-        pushed.error = Some(fill(t().no_smtp, &[&id, &id]));
+        pushed.fail(fill(t().no_smtp, &[&id, &id]));
         outbox.retain(is_draft);
     }
     let mut files = send::fetch_files(server, &outbox).await?;
     let (drafts, mails): (Vec<Outbound>, Vec<Outbound>) = outbox.into_iter().partition(is_draft);
-    push_entries(server, dir, id, journal.entries, &mut pushed).await?;
+    push_entries(server, dir, id, journal.entries, pushed).await?;
     if !drafts.is_empty() {
-        draft::push(server, dir, id, drafts, &mut files, &mut pushed).await?;
+        draft::push(server, dir, id, drafts, &mut files, pushed).await?;
     }
     if !mails.is_empty() {
-        send::push(server, dir, id, mails, files, &mut pushed).await?;
+        send::push(server, dir, id, mails, files, pushed).await?;
         let marks = read(dir)?.entries;
-        push_entries(server, dir, id, marks, &mut pushed).await.ok();
+        push_entries(server, dir, id, marks, pushed).await.ok();
     }
-    Ok(pushed)
+    Ok(())
 }
 
 async fn push_entries(
@@ -396,32 +465,35 @@ async fn push_entries(
                 .push(entry);
         }
     }
-    let mut done = BTreeSet::new();
     for (folder_dir, entries) in by_folder {
-        let folder = FolderPush {
+        let mut outcome = Outcome::default();
+        let result = FolderPush {
             dir,
             id,
             folder_dir: &folder_dir,
         }
-        .push(server, &entries)
-        .await?;
-        pushed.pushed += folder.pushed.len();
-        done.extend(folder.pushed);
-        for (entry, reason) in folder.dropped {
-            done.insert(entry.id);
-            pushed.dropped.push(Dropped {
-                path: Some(entry.path.clone()),
-                message_id: None,
-                reason,
-            });
-        }
-    }
-    if !done.is_empty() {
-        edit(dir, |journal| {
-            journal.entries.retain(|entry| !done.contains(&entry.id))
-        })?;
+        .push(server, &entries, &mut outcome)
+        .await;
+        settle(dir, outcome, pushed)?;
+        result?;
     }
     Ok(())
+}
+
+fn settle(dir: &Path, outcome: Outcome<'_>, pushed: &mut Pushed) -> Result<()> {
+    pushed.pushed += outcome.pushed.len();
+    let mut done: BTreeSet<u64> = outcome.pushed.into_iter().collect();
+    for (entry, reason) in outcome.dropped {
+        done.insert(entry.id);
+        pushed.dropped.push(Dropped {
+            path: Some(entry.path.clone()),
+            message_id: None,
+            reason,
+        });
+    }
+    edit(dir, |journal| {
+        journal.entries.retain(|entry| !done.contains(&entry.id));
+    })
 }
 
 struct FolderPush<'a> {
@@ -436,42 +508,38 @@ struct Outcome<'e> {
     dropped: Vec<(&'e Entry, String)>,
 }
 
-impl Outcome<'_> {
-    fn drop_all<'e>(entries: &'e [Entry], reason: &str) -> Outcome<'e> {
-        Outcome {
-            pushed: Vec::new(),
-            dropped: entries
-                .iter()
-                .map(|entry| (entry, reason.to_string()))
-                .collect(),
-        }
+impl<'e> Outcome<'e> {
+    fn refuse(&mut self, entries: impl IntoIterator<Item = &'e Entry>, reason: &str) {
+        self.dropped
+            .extend(entries.into_iter().map(|entry| (entry, reason.to_string())));
     }
 }
 
 impl FolderPush<'_> {
-    async fn push<'e>(&self, server: &mut Server, entries: &'e [Entry]) -> Result<Outcome<'e>> {
+    async fn push<'e>(
+        &self,
+        server: &mut Server,
+        entries: &'e [Entry],
+        outcome: &mut Outcome<'e>,
+    ) -> Result<()> {
         let Some(state) = store::read_state(self.folder_dir)? else {
-            return Ok(Outcome::drop_all(entries, t().folder_changed));
+            outcome.refuse(entries, t().folder_changed);
+            return Ok(());
         };
         let mailbox = match server.select(&state.imap_name).await {
-            Ok(mailbox) => mailbox,
-            Err(err) if err.is::<Refused>() => {
-                return Ok(Outcome::drop_all(entries, t().folder_changed));
+            Ok(mailbox) if mailbox.uid_validity == state.uidvalidity => mailbox,
+            Err(err) if !err.is::<Refused>() => return Err(err),
+            _ => {
+                outcome.refuse(entries, t().folder_changed);
+                return Ok(());
             }
-            Err(err) => return Err(err),
         };
-        if mailbox.uid_validity != state.uidvalidity {
-            return Ok(Outcome::drop_all(entries, t().folder_changed));
-        }
-        let mut outcome = Outcome::default();
         let mut valid = Vec::new();
         for entry in entries {
             match entry.uid() {
                 Some(uid) if entry.uidvalidity == state.uidvalidity => valid.push((entry, uid)),
-                Some(_) => outcome
-                    .dropped
-                    .push((entry, t().folder_changed.to_string())),
-                None => outcome.dropped.push((entry, t().message_gone.to_string())),
+                Some(_) => outcome.refuse([entry], t().folder_changed),
+                None => outcome.refuse([entry], t().message_gone),
             }
         }
         let changes = Change::ALL
@@ -490,14 +558,12 @@ impl FolderPush<'_> {
             match server.store(&uids, change).await {
                 Ok(()) => {}
                 Err(err) if err.is::<Refused>() => {
-                    let reason = format!("{err:#}");
                     let (refused, kept): (Vec<_>, Vec<_>) =
                         valid.into_iter().partition(|(entry, _)| flagging(entry));
                     valid = kept;
-                    outcome.dropped.extend(
-                        refused
-                            .into_iter()
-                            .map(|(entry, _)| (entry, reason.clone())),
+                    outcome.refuse(
+                        refused.into_iter().map(|(entry, _)| entry),
+                        &format!("{err:#}"),
                     );
                 }
                 Err(err) => return Err(err),
@@ -516,7 +582,7 @@ impl FolderPush<'_> {
                     remove_file(&self.dir.join(&entry.path))?;
                     outcome.pushed.push(entry.id);
                 } else {
-                    outcome.dropped.push((entry, t().message_gone.to_string()));
+                    outcome.refuse([entry], t().message_gone);
                 }
                 continue;
             };
@@ -531,9 +597,8 @@ impl FolderPush<'_> {
                 Action::Discard => discards.push((entry, uid)),
             }
         }
-        self.push_discards(server, discards, &mut outcome).await?;
-        self.push_moves(server, moves, &mut outcome).await?;
-        Ok(outcome)
+        self.push_discards(server, discards, outcome).await?;
+        self.push_moves(server, moves, outcome).await
     }
 
     async fn push_discards<'e>(
@@ -549,10 +614,10 @@ impl FolderPush<'_> {
         match server.expunge(&uids).await {
             Ok(()) => {}
             Err(err) if err.is::<Refused>() => {
-                let reason = format!("{err:#}");
-                outcome
-                    .dropped
-                    .extend(items.iter().map(|(entry, _)| (*entry, reason.clone())));
+                outcome.refuse(
+                    items.into_iter().map(|(entry, _)| entry),
+                    &format!("{err:#}"),
+                );
                 return Ok(());
             }
             Err(err) => return Err(err),
@@ -591,10 +656,10 @@ impl FolderPush<'_> {
             let found = match moved {
                 Ok(found) => found,
                 Err(err) if err.is::<Refused>() => {
-                    let reason = format!("{err:#}");
-                    outcome
-                        .dropped
-                        .extend(items.iter().map(|(entry, _)| (*entry, reason.clone())));
+                    outcome.refuse(
+                        items.into_iter().map(|(entry, _)| entry),
+                        &format!("{err:#}"),
+                    );
                     continue;
                 }
                 Err(err) => return Err(err),
@@ -701,19 +766,26 @@ fn write_flags(file: &Path, flags: &Flags) -> Result<()> {
     Ok(())
 }
 
-pub async fn run_push(dir: &Path, dev: Option<&Path>, json: bool) -> Result<()> {
-    let _lock = store::wait_for_lock(dir)?;
-    let settings = settings::load(dir)?;
+fn waiting_accounts(dir: &Path) -> Result<BTreeSet<String>> {
     let journal = read(dir)?;
-    let ids: BTreeSet<String> = journal
+    Ok(journal
         .entries
         .iter()
         .map(|entry| entry.account().to_string())
         .chain(journal.outbox.into_iter().map(|outbound| outbound.account))
-        .collect();
-    if ids.is_empty() && !json {
-        println!("{}", t().journal_empty);
+        .collect())
+}
+
+pub async fn run_push(dir: &Path, dev: Option<&Path>, json: bool) -> Result<()> {
+    if waiting_accounts(dir)?.is_empty() {
+        if !json {
+            output::line(t().journal_empty);
+        }
+        return Ok(());
     }
+    let _lock = store::wait_for_lock(dir)?;
+    let ids = waiting_accounts(dir)?;
+    let settings = settings::load(dir)?;
     let mut tasks = JoinSet::new();
     for id in ids {
         let dir = dir.to_path_buf();
@@ -725,9 +797,12 @@ pub async fn run_push(dir: &Path, dev: Option<&Path>, json: bool) -> Result<()> 
             let result = async {
                 let (account, access) = prepared?;
                 let mut server = Server::connect(&account, access).await?;
-                let pushed = push_account(&mut server, &dir, &id).await;
+                let mut pushed = Pushed::default();
+                if let Err(err) = push_account(&mut server, &dir, &id, &mut pushed).await {
+                    pushed.fail(format!("{err:#}"));
+                }
                 server.logout().await;
-                pushed
+                Ok::<_, anyhow::Error>(pushed)
             }
             .await;
             (id, result)
@@ -739,11 +814,11 @@ pub async fn run_push(dir: &Path, dev: Option<&Path>, json: bool) -> Result<()> 
         let line = match result {
             Ok(pushed) => {
                 failed |= pushed.error.is_some();
-                PushLine::Done { account, pushed }
+                Line::Pushed(PushLine { account, pushed })
             }
             Err(err) => {
                 failed = true;
-                PushLine::Failed {
+                Line::Failed {
                     account,
                     error: format!("{err:#}"),
                 }
@@ -753,7 +828,12 @@ pub async fn run_push(dir: &Path, dev: Option<&Path>, json: bool) -> Result<()> 
             if json {
                 output::json_line(out, &line)
             } else {
-                writeln!(out, "{}", push_text(&line))
+                match &line {
+                    Line::Pushed(line) => writeln!(out, "{}", line.text()),
+                    Line::Failed { account, error } => {
+                        writeln!(out, "{}", fill(t().sync_failed, &[account, error]))
+                    }
+                }
             }
         })?;
     }
@@ -761,19 +841,6 @@ pub async fn run_push(dir: &Path, dev: Option<&Path>, json: bool) -> Result<()> 
         bail!("{}", t().push_incomplete);
     }
     Ok(())
-}
-
-fn push_text(line: &PushLine) -> String {
-    match line {
-        PushLine::Done { account, pushed } => {
-            let mut lines = vec![fill(t().push_done, &[account, &pushed.pushed])];
-            lines.extend(pushed.sent.iter().flat_map(Sent::lines));
-            lines.extend(pushed.dropped.iter().map(Dropped::text));
-            lines.extend(pushed.error.clone());
-            lines.join("\n")
-        }
-        PushLine::Failed { account, error } => fill(t().sync_failed, &[account, error]),
-    }
 }
 
 pub fn run_list(dir: &Path, json: bool) -> Result<()> {
@@ -808,8 +875,8 @@ pub fn run_list(dir: &Path, json: bool) -> Result<()> {
                 };
                 writeln!(
                     out,
-                    "{}{label}{people}: {}",
-                    outbound.account, outbound.mail.subject
+                    "{} {}{label}{people}: {}",
+                    outbound.account, outbound.mail.message_id, outbound.mail.subject
                 )?;
             }
         }
@@ -1123,5 +1190,83 @@ mod tests {
         assert_eq!(year_name(&listed, "flat/2026"), None);
         assert_eq!(year_name(&listed, "archive/2026"), None);
         assert_eq!(year_name(&listed, "inbox"), None);
+    }
+
+    #[tokio::test]
+    async fn only_what_was_noted_for_this_account_and_these_uids_is_pushed() {
+        let fixture = Fixture::new("journal-guards");
+        let (dir, server_dir) = (&fixture.dir, fixture.dev.join("private"));
+        fixture.marked_folder("Trash", "trash");
+        fs::write(server_dir.join("Trash/1.eml"), "Subject: old\n\n").unwrap();
+        fixture.sync().await;
+        let path = |folder: &str| {
+            let files = store::index(&dir.join("private").join(folder)).unwrap();
+            store::relative(&files[&1], dir)
+        };
+        let (inbox, trash) = (path("inbox"), path("trash"));
+        let elsewhere = inbox.replace("private/", "work/");
+        record(dir, &inbox, 7, Action::Discard).unwrap();
+        record(dir, &elsewhere, 1, Action::Discard).unwrap();
+        record(dir, &trash, 1, Action::Discard).unwrap();
+        fs::write(server_dir.join("Trash/.readonly"), "").unwrap();
+
+        let pushed = fixture.push().await;
+        assert_eq!(pushed.pushed, 0);
+        let dropped: Vec<_> = pushed
+            .dropped
+            .iter()
+            .map(|dropped| dropped.path.as_deref().unwrap())
+            .collect();
+        assert_eq!(dropped, [&inbox, &trash]);
+        for (local, server) in [(&inbox, "INBOX/1,S.eml"), (&trash, "Trash/1.eml")] {
+            assert!(dir.join(local).is_file() && server_dir.join(server).is_file());
+        }
+        let left = read(dir).unwrap().entries;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].path, elsewhere);
+        fs::remove_dir_all(&fixture.base).unwrap();
+    }
+
+    #[test]
+    fn entries_noted_while_a_push_runs_stay() {
+        let fixture = Fixture::new("journal-settle");
+        let dir = &fixture.dir;
+        let discard = |path: &str| record(dir, path, 1, Action::Discard).unwrap();
+        discard("private/inbox/a-1.json");
+        discard("private/inbox/b-2.json");
+        let entries = read(dir).unwrap().entries;
+        discard("private/inbox/c-3.json");
+        let mut outcome = Outcome::default();
+        outcome.pushed.push(entries[0].id);
+        outcome.refuse([&entries[1]], "no");
+        let mut pushed = Pushed::default();
+        settle(dir, outcome, &mut pushed).unwrap();
+        assert_eq!((pushed.pushed, pushed.dropped.len()), (1, 1));
+        let left = read(dir).unwrap().entries;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].path, "private/inbox/c-3.json");
+        fs::remove_dir_all(&fixture.base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_a_push_did_before_it_broke_off_is_reported() {
+        let fixture = Fixture::new("journal-broken");
+        let dir = &fixture.dir;
+        fs::write(fixture.dev.join("private/Sent/1.eml"), "Subject: x\n\n").unwrap();
+        fixture.sync().await;
+        let path = |folder: &str| {
+            let files = store::index(&dir.join("private").join(folder)).unwrap();
+            store::relative(&files[&1], dir)
+        };
+        record(dir, &path("inbox"), 7, Action::Discard).unwrap();
+        flag::run(dir, Path::new(&path("sent")), Change::Seen).unwrap();
+        fixture.writable("Sent", false);
+        let (pushed, result) = fixture.try_push().await;
+        fixture.writable("Sent", true);
+        assert!(result.is_err());
+        assert_eq!(pushed.dropped.len(), 1);
+        assert_eq!(read(dir).unwrap().entries.len(), 1);
+        assert_eq!(fixture.push().await.pushed, 1);
+        fs::remove_dir_all(&fixture.base).unwrap();
     }
 }

@@ -154,25 +154,8 @@ QVariantMap Accounts::trees() const
 
 void Accounts::reload()
 {
-    if (m_loading) {
-        m_pending = true;
-        return;
-    }
-    m_pending = false;
-    setLoading(true);
-    lamemail::run(this,
-        { QStringLiteral("account"), QStringLiteral("list"), QStringLiteral("--json") },
-        [this](const lamemail::Outcome& outcome) {
-            if (outcome.ok) {
-                replace(fromJsonLines(outcome.out, accountFromJson));
-                setError({ });
-            } else {
-                setError(outcome.error);
-            }
-            setLoading(false);
-            if (m_pending)
-                reload();
-        });
+    load({ QStringLiteral("account"), QStringLiteral("list"), QStringLiteral("--json") },
+        [this](const QByteArray& out) { replace(fromJsonLines(out, accountFromJson)); });
 }
 
 void Accounts::add(const QString& id, const QString& host, const QString& port,
@@ -348,20 +331,4 @@ void Accounts::replace(QList<Account> rows)
         emit dataChanged(index(int(i)), index(int(i)));
     }
     emit changed();
-}
-
-void Accounts::setLoading(bool loading)
-{
-    if (m_loading == loading)
-        return;
-    m_loading = loading;
-    emit loadingChanged();
-}
-
-void Accounts::setError(const QString& error)
-{
-    if (m_error == error)
-        return;
-    m_error = error;
-    emit errorChanged();
 }

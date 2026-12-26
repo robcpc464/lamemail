@@ -28,7 +28,7 @@ Item {
         Behavior on opacity { NumberAnimation { duration: 120 } }
     }
 
-    Text {
+    PlainText {
         id: title
         anchors.left: parent.left
         anchors.leftMargin: 20
@@ -37,13 +37,12 @@ Item {
         anchors.bottom: parent.verticalCenter
         text: row.name.length > 0 ? row.name : row.address
         color: row.written ? Theme.foregroundBright : Theme.foreground
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize + 1
         font.bold: row.written
         elide: Text.ElideRight
     }
 
-    Text {
+    PlainText {
         anchors.left: title.left
         anchors.right: check.left
         anchors.rightMargin: 12
@@ -52,19 +51,17 @@ Item {
         visible: row.name.length > 0
         text: row.address
         color: Theme.muted
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize - 1
         elide: Text.ElideRight
     }
 
-    Text {
+    PlainText {
         id: when
         anchors.right: parent.right
         anchors.rightMargin: 20
         anchors.baseline: title.baseline
         text: row.time
         color: Theme.muted
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize - 1
     }
 

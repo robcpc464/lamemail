@@ -309,13 +309,22 @@ pub fn parse_address(text: &str) -> Result<Addr> {
         Some((name, address)) => (clean(Some(name.trim().trim_matches('"'))), address.trim()),
         None => (None, text),
     };
-    if !smtp::is_address(address) {
+    if !smtp::is_address(address) || name.as_deref().is_some_and(|name| lists(name, address)) {
         bail!("{}", fill(t().send_not_address, &[&text]));
     }
     Ok(Addr {
         name,
         address: Some(address.to_string()),
     })
+}
+
+fn lists(name: &str, address: &str) -> bool {
+    let between = [',', ';', '<', '>'];
+    name.contains(between)
+        && name
+            .split(between)
+            .map(str::trim)
+            .any(|part| smtp::is_address(part) && !part.eq_ignore_ascii_case(address))
 }
 
 fn text_of(text: &str, draft: bool) -> Result<String> {
@@ -887,10 +896,30 @@ mod tests {
         assert_eq!(named.address.as_deref(), Some("jane@example.com"));
         let plain = parse_address("jane@example.com").unwrap();
         assert_eq!(plain.name, None);
+        for (text, name) in [
+            ("Vogel, Maria <maria@example.com>", "Vogel, Maria"),
+            ("maria@example.com <maria@example.com>", "maria@example.com"),
+            (
+                "'info@example.org' via Sales <maria@example.com>",
+                "'info@example.org' via Sales",
+            ),
+        ] {
+            let parsed = parse_address(text).unwrap();
+            assert_eq!(parsed.name.as_deref(), Some(name));
+            assert_eq!(parsed.address.as_deref(), Some("maria@example.com"));
+        }
         for bad in [
             "jane",
             "jane@example.com>\r\nRCPT TO:<x@example.com",
             "a b@example.com",
+            "@",
+            "jane@",
+            "@example.com",
+            "jane@example.com;",
+            "mailto:jane@example.com",
+            "jane@example.com,paul@example.com",
+            "Jane Doe <jane@example.com>, Paul Berger <paul@example.com>",
+            "jane@example.com, Paul Berger <paul@example.com>",
         ] {
             let err = parse_address(bad).err().unwrap();
             assert_eq!(err.to_string(), fill(t().send_not_address, &[&bad.trim()]));

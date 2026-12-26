@@ -101,18 +101,17 @@ Item {
                             color: Theme.muted
                         }
 
-                        Text {
+                        PlainText {
                             anchors.verticalCenter: parent.verticalCenter
                             text: part.modelData.text
                             color: Theme.foreground
-                            font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSize + 1
                         }
                     }
                 }
             }
 
-            Text {
+            PlainText {
                 id: label
                 readonly property real others: (lead.visible ? lead.width + content.spacing : 0)
                                                 + (counts.visible ? counts.implicitWidth + content.spacing : 0)
@@ -121,7 +120,6 @@ Item {
                 visible: text.length > 0
                 width: Math.min(implicitWidth, pill.room - others)
                 color: Theme.foreground
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize + 1
                 elide: Text.ElideRight
             }
@@ -140,22 +138,20 @@ Item {
                     id: actionRow
                     spacing: 8
 
-                    Text {
+                    PlainText {
                         anchors.verticalCenter: parent.verticalCenter
                         text: toast.action
                         color: actions.containsMouse ? Theme.foregroundBright : Theme.accent
-                        font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize + 1
                         font.bold: true
                         Behavior on color { ColorAnimation { duration: 120 } }
                     }
 
-                    Text {
+                    PlainText {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: toast.actionKey.length > 0
                         text: toast.actionKey
                         color: Theme.muted
-                        font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize - 1
                     }
                 }

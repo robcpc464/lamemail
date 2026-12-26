@@ -11,7 +11,7 @@ TextEdit {
           + Theme.muted + " }</style>" + (part.html || "")
     readOnly: true
     selectByMouse: true
-    wrapMode: TextEdit.Wrap
+    wrapMode: /\S{2000}/.test(part.text ?? "") ? TextEdit.WrapAnywhere : TextEdit.Wrap
     textFormat: TextEdit.RichText
     color: signature ? Theme.muted : Theme.foreground
     selectionColor: Qt.alpha(Theme.accent, 0.35)

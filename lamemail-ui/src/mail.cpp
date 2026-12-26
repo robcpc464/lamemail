@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <algorithm>
 
 namespace {
 
@@ -179,7 +180,16 @@ Mail::Shown Mail::parse(const QByteArray& json, QString* error)
     }
     const auto field = [&](const char* name) { return object.value(QLatin1String(name)); };
     const QList<Addr> from = addrs(field("from"));
+    const QList<Addr> recipients = addrs(field("to")) + addrs(field("cc"));
     const auto when = parseTime(field("received").toString());
+    QStringList redirected;
+    for (const Addr& addr : addrs(field("answer_to"))) {
+        const auto same = [&addr](const Addr& other) {
+            return other.address.compare(addr.address, Qt::CaseInsensitive) == 0;
+        };
+        if (std::ranges::none_of(from + recipients, same))
+            redirected.append(addr.address);
+    }
     QVariantList attachments;
     for (const QJsonValue& value : field("attachments").toArray()) {
         const QJsonObject attachment = value.toObject();
@@ -196,7 +206,7 @@ Mail::Shown Mail::parse(const QByteArray& json, QString* error)
     return {
         .subject = field("subject").toString(),
         .sender = from.isEmpty() ? QString() : person(from.first()),
-        .recipients = people(addrs(field("to")) + addrs(field("cc")), person),
+        .recipients = people(recipients, person),
         .time = when ? detailTime(*when, QDateTime::currentDateTime(), lang())
                      : field("received").toString(),
         .account = field("account").toString(),
@@ -206,6 +216,7 @@ Mail::Shown Mail::parse(const QByteArray& json, QString* error)
         .answerFrom = field("answer_from").toObject().value(QLatin1String("address")).toString(),
         .answerTo = peopleOf(field("answer_to")),
         .answerCc = peopleOf(field("answer_cc")),
+        .redirected = redirected,
         .answerSubject = field("answer_subject").toString(),
         .forwardSubject = field("forward_subject").toString(),
         .quote = field("quote").toString(),

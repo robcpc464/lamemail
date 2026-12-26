@@ -13,13 +13,13 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::i18n::{fill, t};
-use crate::imap::{self, CredentialError};
+use crate::imap::CredentialError;
 use crate::kind::Kind;
 use crate::message::{self, Addr, MailFile};
 use crate::server::{self, Access, Server};
 use crate::settings::{self, Account};
 use crate::show::IdOnly;
-use crate::sync::{self, Counts, Progress, Report, Scope};
+use crate::sync::{self, Counts, Event, Report, Scope};
 use crate::{list, output, show, store};
 
 const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
@@ -46,7 +46,7 @@ pub enum Line {
         error: String,
         retry: Option<u64>,
     },
-    Progress(Progress),
+    During(Event),
 }
 
 #[derive(Debug, Serialize)]
@@ -80,7 +80,8 @@ pub async fn run(dir: &Path, dev: Option<&Path>, ids: Vec<String>, json: bool) -
 
 fn text(line: &Line) -> Option<String> {
     let text = match line {
-        Line::Syncing { .. } | Line::Progress(_) => return None,
+        Line::Syncing { .. } | Line::During(Event::Progress(_)) => return None,
+        Line::During(Event::Pushed(line)) => line.text(),
         Line::Synced {
             account,
             counts,
@@ -171,9 +172,7 @@ impl Watch {
                 }
             }
             let left = FULL_EVERY.saturating_sub(full.elapsed());
-            let (next, changed) = server
-                .wait_for_change(imap::INBOX, IDLE_LIMIT.min(left))
-                .await?;
+            let (next, changed) = server.wait_for_mail(IDLE_LIMIT.min(left)).await?;
             server = next;
             due = if full.elapsed() >= FULL_EVERY {
                 Some(Scope::All)
@@ -211,8 +210,8 @@ impl Watch {
             syncing: true,
         });
         let lines = self.lines.clone();
-        let report = Report::Progress(Arc::new(move |progress| {
-            let _ = lines.unbounded_send(Line::Progress(progress));
+        let report = Report::Events(Arc::new(move |event| {
+            let _ = lines.unbounded_send(Line::During(event));
         }));
         let synced = sync::sync_folders(server, &self.dir, &self.id, scope, &report).await?;
         let arrived = match self.last_sync.replace(started) {
@@ -326,7 +325,7 @@ mod tests {
         );
         loop {
             match next(lines).await {
-                Line::Progress(_) => {}
+                Line::During(_) => {}
                 Line::Synced {
                     counts, arrived, ..
                 } => return (counts, arrived),

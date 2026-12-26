@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -74,13 +75,24 @@ impl Fixture {
     }
 
     pub async fn push(&self) -> Pushed {
+        let (pushed, result) = self.try_push().await;
+        result.unwrap();
+        pushed
+    }
+
+    pub async fn try_push(&self) -> (Pushed, anyhow::Result<()>) {
         let access = Access::Dev(self.dev.join("private"));
         let mut server = Server::connect(&self.account, access).await.unwrap();
-        let pushed = journal::push_account(&mut server, &self.dir, "private")
-            .await
-            .unwrap();
+        let mut pushed = Pushed::default();
+        let result = journal::push_account(&mut server, &self.dir, "private", &mut pushed).await;
         server.logout().await;
-        pushed
+        (pushed, result)
+    }
+
+    pub fn writable(&self, folder: &str, writable: bool) {
+        let mode = if writable { 0o755 } else { 0o555 };
+        let folder = self.dev.join("private").join(folder);
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     pub fn settings(&self) -> Settings {

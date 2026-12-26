@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::compose::Original;
 use crate::i18n::{fill, t};
-use crate::journal::{self, Dropped, Outbound, Pushed};
+use crate::journal::{self, Dropped, Outbound, Pushed, Withdrawn};
 use crate::kind::{self, Kind, Kinds};
 use crate::message::{Attachment, MailFile};
 use crate::net::Refused;
@@ -16,6 +16,8 @@ use crate::server::Server;
 use crate::settings::Settings;
 use crate::store::{self, FolderState};
 use crate::{output, send, settings, sync};
+
+type Saved = (u32, PathBuf, MailFile);
 
 pub struct Continued {
     message_id: String,
@@ -104,6 +106,7 @@ struct Discarded<'a> {
     account: &'a str,
     message_id: &'a str,
     paths: Vec<String>,
+    mail: bool,
 }
 
 pub fn run_discard(dir: &Path, account: &str, message_id: &str, json: bool) -> Result<()> {
@@ -121,7 +124,12 @@ pub fn run_discard(dir: &Path, account: &str, message_id: &str, json: bool) -> R
         }
         None => (Vec::new(), 0),
     };
-    journal::discard_draft(dir, account, message_id, &paths, uidvalidity)?;
+    let withdrawn = journal::discard(dir, account, message_id, &paths, uidvalidity)?;
+    let done = match withdrawn {
+        Withdrawn::Draft => t().draft_discarded,
+        Withdrawn::Mail => t().mail_withdrawn,
+        Withdrawn::Nothing => t().discard_nothing,
+    };
     output::stdout(|out| {
         if json {
             output::json_line(
@@ -130,10 +138,11 @@ pub fn run_discard(dir: &Path, account: &str, message_id: &str, json: bool) -> R
                     account,
                     message_id,
                     paths,
+                    mail: withdrawn == Withdrawn::Mail,
                 },
             )
         } else {
-            writeln!(out, "{}", fill(t().draft_discarded, &[&message_id]))
+            writeln!(out, "{}", fill(done, &[&message_id]))
         }
     })
 }
@@ -229,22 +238,38 @@ pub async fn push(
     }
     sync::fetch_new(server, &folder_dir, id, &state.imap_name, next.uid).await?;
     let copies = saved(&folder_dir, &saved_ids)?;
-    let arrived: BTreeSet<&str> = copies
-        .iter()
-        .filter(|(uid, _, _)| *uid >= next.uid)
-        .filter_map(|(_, _, mail)| mail.message_id.as_deref())
+    let needed = journal::sources(dir, id)?
+        .into_iter()
+        .filter(|source| source.folder == state.imap_name)
+        .map(|source| source.uid)
         .collect();
-    let gone = copies
-        .iter()
-        .filter(|(uid, _, mail)| {
-            let Some(message_id) = mail.message_id.as_deref() else {
-                return false;
-            };
-            discarded.contains(message_id) || (*uid < next.uid && arrived.contains(message_id))
-        })
-        .map(|(uid, file, _)| (*uid, file.clone()))
-        .collect();
+    let gone = outdated(copies, next.uid, &discarded, &needed);
     expunge(server, &state, gone).await
+}
+
+fn outdated(
+    copies: Vec<Saved>,
+    first_new: u32,
+    discarded: &BTreeSet<String>,
+    needed: &BTreeSet<u32>,
+) -> Vec<(u32, PathBuf)> {
+    let arrived: BTreeSet<String> = copies
+        .iter()
+        .filter(|(uid, _, _)| *uid >= first_new)
+        .filter_map(|(_, _, mail)| mail.message_id.clone())
+        .collect();
+    copies
+        .into_iter()
+        .filter(|(uid, _, mail)| {
+            let named = |ids: &BTreeSet<String>| {
+                mail.message_id
+                    .as_ref()
+                    .is_some_and(|message_id| ids.contains(message_id))
+            };
+            !needed.contains(uid) && (named(discarded) || *uid < first_new && named(&arrived))
+        })
+        .map(|(uid, file, _)| (uid, file))
+        .collect()
 }
 
 pub async fn remove(server: &mut Server, dir: &Path, id: &str, message_id: &str) -> Result<()> {
@@ -298,10 +323,7 @@ async fn expunge(
     Ok(())
 }
 
-fn saved(
-    folder_dir: &Path,
-    message_ids: &BTreeSet<String>,
-) -> Result<Vec<(u32, PathBuf, MailFile)>> {
+fn saved(folder_dir: &Path, message_ids: &BTreeSet<String>) -> Result<Vec<Saved>> {
     Ok(store::index(folder_dir)?
         .into_iter()
         .filter_map(|(uid, file)| {
@@ -342,6 +364,7 @@ mod tests {
     use super::*;
     use crate::compose::{self, Choice};
     use crate::journal::Purpose;
+    use crate::message::{Flags, Meta, convert};
     use crate::send::{Answer, NewMail, Pick, Reply, Request};
     use crate::settings::Smtp;
     use crate::testing::Fixture;
@@ -657,6 +680,130 @@ mod tests {
         assert!(mirrored(dir).is_empty());
         let err = run_discard(dir, "private", "a b", false).err().unwrap();
         assert_eq!(err.to_string(), fill(t().draft_invalid, &[&"a b"]));
+        fs::remove_dir_all(&fixture.base).unwrap();
+    }
+
+    #[test]
+    fn older_versions_go_only_once_the_new_one_arrived_and_nothing_needs_them() {
+        let copy = |uid: u32, message_id: &str| -> Saved {
+            let meta = Meta {
+                account: "private",
+                folder: "Drafts",
+                uid,
+                flags: Flags::default(),
+                received: 0,
+                size: 1,
+            };
+            let raw = format!("Message-ID: <{message_id}>\r\n\r\n");
+            (uid, PathBuf::new(), convert(raw.as_bytes(), meta))
+        };
+        let gone = |copies: &[(u32, &str)], discarded: &[&str], needed: &[u32]| -> Vec<u32> {
+            let copies = copies.iter().map(|(uid, id)| copy(*uid, id)).collect();
+            let discarded = discarded.iter().map(|id| id.to_string()).collect();
+            let needed = needed.iter().copied().collect();
+            outdated(copies, 5, &discarded, &needed)
+                .into_iter()
+                .map(|(uid, _)| uid)
+                .collect()
+        };
+        assert_eq!(gone(&[(1, "a@x"), (2, "b@x"), (5, "a@x")], &[], &[]), [1]);
+        assert!(gone(&[(1, "a@x"), (2, "b@x")], &[], &[]).is_empty());
+        assert_eq!(gone(&[(1, "a@x"), (5, "a@x")], &["a@x"], &[]), [1, 5]);
+        assert_eq!(gone(&[(1, "a@x"), (5, "a@x")], &["a@x"], &[1]), [5]);
+    }
+
+    #[tokio::test]
+    async fn a_copy_another_waiting_mail_takes_its_attachment_from_stays() {
+        let (fixture, drafts) = fixture("draft-needed");
+        let draft = include_bytes!("../tests/fixtures/multipart-attachment.eml");
+        fs::write(drafts.join("1,SD.eml"), draft).unwrap();
+        fixture.sync().await;
+        let dir = &fixture.dir;
+        let path = store::relative(&store::index(&dir.join("private/drafts")).unwrap()[&1], dir);
+        let taking = Request {
+            continues: None,
+            attachments: &[Pick::Message(path.into(), 0)],
+        };
+        let waiting = note(dir, &choice(&["tom@later.test"], false), &taking, "It.");
+        let continued = Request {
+            continues: Some("attach@example.com"),
+            attachments: &[],
+        };
+        note(dir, &choice(&[], true), &continued, "Without it.");
+
+        let pushed = fixture.push().await;
+        assert!(pushed.error.unwrap().contains("451"));
+        assert!(pushed.dropped.is_empty());
+        assert_eq!(mirrored(dir).keys().copied().collect::<Vec<_>>(), [1, 2]);
+
+        let id = waiting.mail.message_id.as_str();
+        assert_eq!(
+            journal::discard(dir, "private", id, &[], 0).unwrap(),
+            Withdrawn::Mail
+        );
+        assert_eq!(
+            journal::discard(dir, "private", id, &[], 0).unwrap(),
+            Withdrawn::Nothing
+        );
+        note(dir, &choice(&[], true), &continued, "Again.");
+        assert!(fixture.push().await.error.is_none());
+        assert_eq!(mirrored(dir).keys().copied().collect::<Vec<_>>(), [3]);
+        fs::remove_dir_all(&fixture.base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_draft_is_lost_or_deleted_by_a_failure_a_refusal_or_another_uidvalidity() {
+        let (fixture, drafts) = fixture("draft-guards");
+        fixture.sync().await;
+        let dir = &fixture.dir;
+        let plain = Request {
+            continues: None,
+            attachments: &[],
+        };
+        let first = note(dir, &choice(&["jane@example.com"], true), &plain, "One");
+        let id = first.mail.message_id.as_str();
+        let continued = Request {
+            continues: Some(id),
+            attachments: &[],
+        };
+        fixture.writable("Drafts", false);
+        let (pushed, result) = fixture.try_push().await;
+        fixture.writable("Drafts", true);
+        assert!(result.is_err() && pushed.dropped.is_empty());
+        assert!(
+            journal::waiting_draft(dir, "private", id)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(fixture.push().await.pushed, 1);
+        assert_eq!(mirrored(dir).keys().copied().collect::<Vec<_>>(), [1]);
+
+        fs::write(drafts.join(".readonly"), "").unwrap();
+        note(dir, &choice(&["jane@example.com"], true), &continued, "Two");
+        assert_eq!(fixture.push().await.pushed, 1);
+        assert!(drafts.join("1,SD.eml").is_file());
+        assert_eq!(mirrored(dir).keys().copied().collect::<Vec<_>>(), [1, 2]);
+        fs::remove_file(drafts.join(".readonly")).unwrap();
+
+        fs::write(drafts.join(".uidvalidity"), "2").unwrap();
+        note(
+            dir,
+            &choice(&["jane@example.com"], true),
+            &continued,
+            "Three",
+        );
+        assert_eq!(fixture.push().await.pushed, 1);
+        assert_eq!(mirrored(dir).keys().copied().collect::<Vec<_>>(), [1, 2]);
+        note(
+            dir,
+            &choice(&["jane@example.com"], false),
+            &continued,
+            "Sent",
+        );
+        assert_eq!(fixture.push().await.sent.len(), 1);
+        for uid in 1..=3 {
+            assert!(drafts.join(format!("{uid},SD.eml")).is_file());
+        }
         fs::remove_dir_all(&fixture.base).unwrap();
     }
 

@@ -84,25 +84,8 @@ QHash<int, QByteArray> Folders::roleNames() const
 
 void Folders::reload()
 {
-    if (m_loading) {
-        m_pending = true;
-        return;
-    }
-    m_pending = false;
-    setLoading(true);
-    lamemail::run(this,
-        { QStringLiteral("folder"), QStringLiteral("list"), QStringLiteral("--json") },
-        [this](const lamemail::Outcome& outcome) {
-            if (outcome.ok) {
-                replace(fromJsonLines(outcome.out, folderFromJson));
-                setError({ });
-            } else {
-                setError(outcome.error);
-            }
-            setLoading(false);
-            if (m_pending)
-                reload();
-        });
+    load({ QStringLiteral("folder"), QStringLiteral("list"), QStringLiteral("--json") },
+        [this](const QByteArray& out) { replace(fromJsonLines(out, folderFromJson)); });
 }
 
 void Folders::set(const QString& kind, const QString& property, const QString& value)
@@ -149,20 +132,4 @@ void Folders::replace(QList<Folder> rows)
     beginResetModel();
     m_rows = std::move(rows);
     endResetModel();
-}
-
-void Folders::setLoading(bool loading)
-{
-    if (m_loading == loading)
-        return;
-    m_loading = loading;
-    emit loadingChanged();
-}
-
-void Folders::setError(const QString& error)
-{
-    if (m_error == error)
-        return;
-    m_error = error;
-    emit errorChanged();
 }

@@ -52,14 +52,13 @@ Item {
             event.accepted = true
         }
 
-        Text {
+        PlainText {
             id: hitsText
             anchors.right: parent.right
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             text: bar.hits
             color: Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
         }
     }

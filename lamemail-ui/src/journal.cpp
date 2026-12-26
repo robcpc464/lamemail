@@ -1,8 +1,7 @@
 #include "journal.h"
 
 #include "entry.h"
-#include "text.h"
-#include "texts.h"
+#include "lamemail.h"
 
 #include <QDebug>
 #include <QJsonDocument>
@@ -61,7 +60,7 @@ void Journal::reload()
                 if (written && count + sending > 0)
                     m_soon.start();
                 if (sending == 0)
-                    setFailure({ });
+                    setFailures({ });
                 if (count != m_count || sending != m_sending || leaving != m_leaving
                     || answering != m_answering) {
                     m_count = count;
@@ -86,7 +85,12 @@ void Journal::push()
     setPushing(true);
     lamemail::run(this, { QStringLiteral("push"), QStringLiteral("--json") },
         [this](const lamemail::Outcome& outcome) {
-            report(outcome);
+            QMap<QString, QString> failures;
+            if (!outcome.ok && outcome.out.isEmpty()) {
+                qWarning().noquote() << "lamemail-ui: lamemail push:" << outcome.error;
+                failures.insert({ }, outcome.error);
+            }
+            report(outcome.out, failures);
             setPushing(false);
             reload();
             if (std::exchange(m_pushAgain, false))
@@ -94,17 +98,15 @@ void Journal::push()
         });
 }
 
-void Journal::report(const lamemail::Outcome& outcome)
+void Journal::take(const QByteArray& line) { report(line, m_failures); }
+
+void Journal::report(const QByteArray& lines, QMap<QString, QString> failures)
 {
-    QStringList failures;
-    if (!outcome.ok && outcome.out.isEmpty()) {
-        qWarning().noquote() << "lamemail-ui: lamemail push:" << outcome.error;
-        failures.append(outcome.error);
-    }
-    for (const PushResult& result : fromJsonLines(outcome.out, pushResultFromJson)) {
+    for (const PushResult& result : fromJsonLines(lines, pushResultFromJson)) {
+        failures.remove(result.account);
         if (!result.error.isEmpty()) {
             qWarning().noquote() << "lamemail-ui: lamemail push:" << result.account << result.error;
-            failures.append(result.account + QStringLiteral(": ") + result.error);
+            failures.insert(result.account, result.error);
         }
         for (const Dropped& entry : result.dropped)
             emit dropped(entry.reason, entry.messageId);
@@ -117,7 +119,7 @@ void Journal::report(const lamemail::Outcome& outcome)
                 mail.error.isEmpty());
         }
     }
-    setFailure(failures.join(QLatin1Char('\n')));
+    setFailures(failures);
 }
 
 void Journal::setPushing(bool pushing)
@@ -128,10 +130,10 @@ void Journal::setPushing(bool pushing)
     emit pushingChanged();
 }
 
-void Journal::setFailure(const QString& failure)
+void Journal::setFailures(const QMap<QString, QString>& failures)
 {
-    if (m_failure == failure)
+    if (m_failures == failures)
         return;
-    m_failure = failure;
+    m_failures = failures;
     emit failureChanged();
 }

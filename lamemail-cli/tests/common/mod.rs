@@ -62,9 +62,10 @@ impl Mailbox {
         }
     }
 
-    pub fn lamemail(&self, arguments: &[&str], input: &str) -> Output {
+    pub fn command(&self, arguments: &[&str]) -> Command {
         let path = std::env::var("PATH").unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lamemail"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lamemail"));
+        command
             .arg("--dir")
             .arg(self.base.join("mirror"))
             .args(arguments)
@@ -77,9 +78,12 @@ impl Mailbox {
             .env_remove("LAMEMAIL_DEV")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        command
+    }
+
+    pub fn lamemail(&self, arguments: &[&str], input: &str) -> Output {
+        let mut child = self.command(arguments).spawn().unwrap();
         child
             .stdin
             .take()

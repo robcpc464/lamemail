@@ -230,6 +230,7 @@ std::optional<SyncResult> syncResultFromJson(const QByteArray& line, QString* er
 std::optional<WatchLine> watchLineFromJson(const QByteArray& line, QString* error = nullptr);
 std::optional<SyncProgress> progressFromJson(const QByteArray& line);
 std::optional<PushResult> pushResultFromJson(const QByteArray& line, QString* error = nullptr);
+bool isPushLine(const QByteArray& line);
 std::optional<Moved> movedFromJson(const QByteArray& line, QString* error = nullptr);
 std::optional<Contact> contactFromJson(const QByteArray& line, QString* error = nullptr);
 std::optional<AiSetup> aiSetupFromJson(const QByteArray& line, QString* error = nullptr);

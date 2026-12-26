@@ -38,11 +38,10 @@ MouseArea {
                 color: choice.ink
             }
 
-            Text {
+            PlainText {
                 anchors.verticalCenter: parent.verticalCenter
                 text: choice.label
                 color: choice.ink
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize
             }
         }
@@ -89,7 +88,7 @@ MouseArea {
                     color: Theme.red
                 }
 
-                Text {
+                PlainText {
                     anchors.verticalCenter: parent.verticalCenter
                     text: ({
                         spam: Strings.suspectedSpam,
@@ -98,7 +97,6 @@ MouseArea {
                         malware: Strings.suspectedMalware
                     })[overlay.suspicion?.kind] ?? Strings.suspectedOther
                     color: Theme.foregroundBright
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize + 2
                     font.bold: true
                 }
@@ -109,20 +107,17 @@ MouseArea {
                 visible: reason.text.length > 0
                 spacing: 4
 
-                Text {
+                PlainText {
                     text: Strings.aiAssessment
                     color: Theme.muted
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize - 1
                 }
 
-                Text {
+                PlainText {
                     id: reason
                     width: parent.width
                     text: overlay.suspicion?.reason ?? ""
-                    textFormat: Text.PlainText
                     color: Theme.foreground
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize + 1
                     wrapMode: Text.Wrap
                     elide: Text.ElideRight

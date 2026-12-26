@@ -1,6 +1,5 @@
 #include "contacts.h"
 
-#include "lamemail.h"
 #include "text.h"
 
 #include <QDateTime>
@@ -81,28 +80,13 @@ void Contacts::setChosen(const QStringList& chosen)
 
 void Contacts::reload()
 {
-    if (m_loading) {
-        m_pending = true;
-        return;
-    }
-    m_pending = false;
-    setLoading(true);
-    lamemail::run(this, { QStringLiteral("contacts"), QStringLiteral("--json") },
-        [this](const lamemail::Outcome& outcome) {
-            if (outcome.ok) {
-                QList<Contact> all = fromJsonLines(outcome.out, contactFromJson);
-                if (all != m_all) {
-                    m_all = std::move(all);
-                    arrange();
-                }
-                setError({ });
-            } else {
-                setError(outcome.error);
-            }
-            setLoading(false);
-            if (m_pending)
-                reload();
-        });
+    load({ QStringLiteral("contacts"), QStringLiteral("--json") }, [this](const QByteArray& out) {
+        QList<Contact> all = fromJsonLines(out, contactFromJson);
+        if (all == m_all)
+            return;
+        m_all = std::move(all);
+        arrange();
+    });
 }
 
 QString Contacts::accountOf(const QString& address) const
@@ -136,20 +120,4 @@ void Contacts::arrange()
     beginResetModel();
     m_rows = chosen + others;
     endResetModel();
-}
-
-void Contacts::setLoading(bool loading)
-{
-    if (m_loading == loading)
-        return;
-    m_loading = loading;
-    emit loadingChanged();
-}
-
-void Contacts::setError(const QString& error)
-{
-    if (m_error == error)
-        return;
-    m_error = error;
-    emit errorChanged();
 }

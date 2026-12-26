@@ -29,21 +29,19 @@ View {
         anchors.rightMargin: 24
         spacing: 6
 
-        Text {
+        PlainText {
             width: parent.width
             text: section.title
             color: Theme.foregroundBright
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize + 5
             font.bold: true
             elide: Text.ElideRight
         }
 
-        Text {
+        PlainText {
             width: parent.width
             text: section.error.length > 0 ? section.error : section.hint
             color: section.error.length > 0 ? Theme.red : Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize
             wrapMode: Text.Wrap
         }

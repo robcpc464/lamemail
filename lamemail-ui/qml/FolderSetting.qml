@@ -26,11 +26,17 @@ Item {
     required property int unread
     required property bool exists
     property string picking
+    readonly property bool folded: width < item.singleLine(controls) + Theme.fontSize * 12
 
     width: ListView.view ? ListView.view.width : 0
-    height: picking.length > 0 ? 96 : 48
+    height: line.height + (picking.length > 0 ? (picking === "icon" ? icons : colors).height + 18 : 0)
     clip: true
     Behavior on height { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+
+    function singleLine(flow) {
+        return Math.ceil(Array.from(flow.children).filter(child => child.width > 0)
+                         .reduce((width, child) => width + child.width + flow.spacing, -flow.spacing))
+    }
 
     function model() {
         return item.ListView.view.model
@@ -53,41 +59,38 @@ Item {
         anchors.right: parent.right
         anchors.leftMargin: 24
         anchors.rightMargin: 24
-        height: 48
+        height: controls.height + (item.folded ? 58 : 18)
 
-        Text {
+        PlainText {
             id: kindText
             anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, parent.width - controls.width - counts.width - 40)
+            y: (48 - height) / 2
             text: Styles.kindLabel(item.kind)
             color: item.exists ? Theme.foreground : Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize + 1
-            elide: Text.ElideRight
         }
 
-        Text {
+        PlainText {
             id: counts
             anchors.left: kindText.right
             anchors.leftMargin: 14
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenter: kindText.verticalCenter
+            visible: item.folded || kindText.width + width + controls.width + 40 <= parent.width
             text: item.messages > 0
                   ? (item.unread > 0 ? item.messages + "  ·  " + Strings.unread.replace("{}", item.unread) : item.messages)
                   : ""
             color: Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
         }
 
-        Row {
+        Flow {
             id: controls
             anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
+            y: parent.height - height - 9
+            width: Math.min(item.singleLine(controls), parent.width)
             spacing: 6
 
             Pill {
-                anchors.verticalCenter: parent.verticalCenter
                 icon: item.icon
                 tip: item.picking === "icon" ? "" : Styles.iconLabel(item.icon)
                 on: item.picking === "icon"
@@ -96,7 +99,6 @@ Item {
             }
 
             Pill {
-                anchors.verticalCenter: parent.verticalCenter
                 swatch: Theme[item.color] ?? Theme.muted
                 tip: item.picking === "color" ? "" : Strings.color
                 on: item.picking === "color"
@@ -110,7 +112,6 @@ Item {
                 Pill {
                     id: flag
                     required property string modelData
-                    anchors.verticalCenter: parent.verticalCenter
                     text: Styles.flagLabel(modelData)
                     on: item[modelData]
                     outlined: item[modelData + "Set"]
@@ -119,7 +120,6 @@ Item {
             }
 
             Pill {
-                anchors.verticalCenter: parent.verticalCenter
                 width: widestIndent.advanceWidth + 20
                 text: Strings.indented + (item.indent > 0 ? " " + item.indent : "")
                 on: item.indent > 0
@@ -134,13 +134,18 @@ Item {
                 }
             }
 
-            Icon {
-                anchors.verticalCenter: parent.verticalCenter
+            Item {
+                width: 16
+                height: 30
                 enabled: item.anySet
                 opacity: enabled ? 1 : 0
-                name: "reset"
-                size: 16
-                color: resetHover.hovered ? Theme.accent : Theme.muted
+
+                Icon {
+                    anchors.centerIn: parent
+                    name: "reset"
+                    size: 16
+                    color: resetHover.hovered ? Theme.accent : Theme.muted
+                }
 
                 HoverHandler {
                     id: resetHover
@@ -154,10 +159,12 @@ Item {
         }
     }
 
-    Row {
+    Flow {
+        id: icons
         anchors.top: line.bottom
         anchors.right: parent.right
         anchors.rightMargin: 24
+        width: Math.min(item.singleLine(icons), item.width - 48)
         spacing: 6
         visible: opacity > 0
         opacity: item.picking === "icon" ? 1 : 0
@@ -182,6 +189,7 @@ Item {
     }
 
     Row {
+        id: colors
         anchors.top: line.bottom
         anchors.right: parent.right
         anchors.rightMargin: 24

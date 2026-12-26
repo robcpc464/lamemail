@@ -13,6 +13,7 @@ Item {
     property alias defaultFrom: envelope.defaultFrom
     property alias from: envelope.from
     property alias people: envelope.people
+    property alias redirected: envelope.redirected
     property alias subject: subjectField.text
     property alias text: field.text
     property alias placeholder: field.placeholderText
@@ -26,6 +27,7 @@ Item {
     property var place: ({ from: 0, to: 0 })
     property var exchange: ({ instruction: "", answers: [], asked: 0 })
     property string question
+    readonly property bool asking: suggester.running || question.length > 0
     readonly property int questionLimit: 3
     property date now: new Date()
     property string warned
@@ -67,10 +69,10 @@ Item {
                              enabled: true }))
     }
     readonly property bool addressed: allowed && account.length > 0 && /^[^@\s]+@[^@\s]+$/.test(from)
-    readonly property bool canSend: addressed && !suggester.running && people.some(person => person.kind === "to")
+    readonly property bool canSend: addressed && !asking && people.some(person => person.kind === "to")
                                     && text.trim().length > 0
     readonly property bool empty: text.trim().length === 0 && attachments.length === 0
-    readonly property bool canSave: addressed && !suggester.running && !empty
+    readonly property bool canSave: addressed && !asking && !empty
     readonly property bool canDiscard: allowed && draftId.length > 0
     signal accountSwitched()
     signal fromEdited()
@@ -279,7 +281,7 @@ Item {
 
     function draft() {
         return { from: composer.from, people: composer.people, subject: composer.subject, text: composer.text,
-                 attachments: composer.attachments, draftId: composer.draftId }
+                 attachments: composer.attachments, draftId: composer.draftId, cursor: field.cursorPosition }
     }
 
     function restore(state) {
@@ -287,13 +289,15 @@ Item {
         composer.question = ""
         composer.report = null
         envelope.typed = ""
+        composer.draftId = state.draftId ?? ""
         composer.from = state.from
         composer.people = state.people
         composer.subject = state.subject
         composer.text = state.text
         composer.attachments = state.attachments ?? []
-        composer.draftId = state.draftId ?? ""
         folding.foldAll()
+        if (state.cursor !== undefined)
+            field.cursorPosition = state.cursor
     }
 
     function gap() {
@@ -457,7 +461,7 @@ Item {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize + 2
                 background: null
-                readOnly: suggester.running || composer.question.length > 0
+                readOnly: composer.asking
                 Keys.onPressed: (event) => {
                     if (suggester.running && event.key === Qt.Key_Escape) {
                         composer.stopAsking()
@@ -505,12 +509,11 @@ Item {
                                 color: Theme.muted
                             }
 
-                            Text {
+                            PlainText {
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: marker.modelData.folded
                                 text: Strings.foldedLines.replace("{}", marker.modelData.lines)
                                 color: Theme.muted
-                                font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontSize - 2
                             }
                         }

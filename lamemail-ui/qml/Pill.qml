@@ -44,12 +44,11 @@ Rectangle {
             color: pill.warning ? Theme.red : (pill.on ? Theme.accent : Theme.muted)
         }
 
-        Text {
+        PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: text.length > 0
             text: pill.text
             color: pill.warning ? Theme.red : (pill.on ? Theme.foregroundBright : Theme.muted)
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
         }
     }

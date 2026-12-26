@@ -2,6 +2,7 @@ use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
 use mail_parser::{Address, HeaderValue, Message, MessageParser, MimeHeaders, PartType};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::html;
@@ -15,6 +16,8 @@ const UNLISTED: &[&str] = &[
     "application/pgp-signature",
 ];
 const CID: &str = "cid:";
+const BOUNDARY: &str = "boundary";
+const MAX_BOUNDARY: usize = 200;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MailFile {
@@ -105,8 +108,42 @@ pub struct Meta<'a> {
     pub size: u64,
 }
 
+fn parsed<T>(raw: &[u8], read: impl FnOnce(&Message<'_>) -> T) -> Option<T> {
+    let closed = closed(raw);
+    let message = MessageParser::new().parse(closed.as_ref())?;
+    let result = read(&message);
+    take_apart(message);
+    Some(result)
+}
+
+fn closed(raw: &[u8]) -> Cow<'_, [u8]> {
+    let end = MessageParser::new()
+        .parse_headers(raw)
+        .and_then(|head| {
+            let boundary = head.content_type()?.attribute(BOUNDARY)?;
+            (boundary.len() <= MAX_BOUNDARY).then(|| format!("--{boundary}--"))
+        })
+        .filter(|end| {
+            !raw.windows(end.len())
+                .rev()
+                .any(|window| window == end.as_bytes())
+        });
+    match end {
+        Some(end) => [raw, b"\r\n", end.as_bytes(), b"\r\n"].concat().into(),
+        None => raw.into(),
+    }
+}
+
+fn take_apart(message: Message<'_>) {
+    let mut parts = message.parts;
+    while let Some(part) = parts.pop() {
+        if let PartType::Message(inner) = part.body {
+            parts.extend(inner.parts);
+        }
+    }
+}
+
 pub fn convert(raw: &[u8], meta: Meta<'_>) -> MailFile {
-    let parsed = MessageParser::new().parse(raw);
     let mut file = MailFile {
         format: FORMAT_VERSION,
         account: meta.account.to_string(),
@@ -130,12 +167,12 @@ pub fn convert(raw: &[u8], meta: Meta<'_>) -> MailFile {
         attachments: Vec::new(),
         headers: String::new(),
     };
-    if let Some(message) = parsed {
-        file.headers = header_block(&message);
-        fill_headers(&mut file, &message);
-        fill_body(&mut file, &message);
-        fill_attachments(&mut file, &message);
-    }
+    parsed(raw, |message| {
+        file.headers = header_block(message);
+        fill_headers(&mut file, message);
+        fill_body(&mut file, message);
+        fill_attachments(&mut file, message);
+    });
     file
 }
 
@@ -185,8 +222,13 @@ fn fill_headers(file: &mut MailFile, message: &Message<'_>) {
     file.subject = one_line(message.subject().unwrap_or_default());
 }
 
+fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn one_line(text: &str) -> String {
     text.chars()
+        .filter(|c| !is_direction_mark(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .trim()
@@ -206,11 +248,23 @@ fn fill_body(file: &mut MailFile, message: &Message<'_>) {
                     None => continue,
                 },
             },
-            PartType::Text(text) => (BodySource::Text, plain(text)),
+            PartType::Text(text) => (BodySource::Text, text.to_string()),
             _ => continue,
         };
         source.get_or_insert(from);
         texts.extend(Some(tidy(&text)).filter(|text| !text.is_empty()));
+    }
+    if texts.is_empty() {
+        source = Some(BodySource::Text);
+        texts.extend(
+            message
+                .text_bodies()
+                .filter_map(|part| match &part.body {
+                    PartType::Text(text) => Some(tidy(text)),
+                    _ => None,
+                })
+                .filter(|text| !text.is_empty()),
+        );
     }
     file.body = texts.join("\n");
     if !file.body.is_empty() {
@@ -220,16 +274,19 @@ fn fill_body(file: &mut MailFile, message: &Message<'_>) {
 
 fn text_alternative(message: &Message<'_>, index: usize) -> Option<String> {
     match &message.text_part(u32::try_from(index).ok()?)?.body {
-        PartType::Text(text) => Some(plain(text)),
+        PartType::Text(text) => Some(text.to_string()),
         _ => None,
     }
 }
 
-fn plain(text: &str) -> String {
-    text.replace("\r\n", "\n")
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect()
 }
 
 fn tidy(text: &str) -> String {
+    let text = printable(&text.replace("\r\n", "\n").replace('\r', "\n"));
     let mut tidy = String::new();
     let mut gap = false;
     for line in text.lines() {
@@ -279,30 +336,32 @@ fn fill_attachments(file: &mut MailFile, message: &Message<'_>) {
 }
 
 fn shown_ids(message: &Message<'_>) -> BTreeSet<String> {
-    message
-        .html_bodies()
-        .filter_map(|part| match &part.body {
-            PartType::Html(html) => Some(html.to_ascii_lowercase()),
-            _ => None,
-        })
-        .flat_map(|html| {
-            html.match_indices(CID)
-                .filter_map(|(at, _)| {
-                    html[at + CID.len()..]
-                        .split(|c: char| c.is_whitespace() || "\"'()<>".contains(c))
-                        .next()
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_string)
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    let mut shown = BTreeSet::new();
+    for part in message.html_bodies() {
+        let PartType::Html(html) = &part.body else {
+            continue;
+        };
+        let html = html.to_ascii_lowercase();
+        let mut rest = html.as_str();
+        while let Some((_, id)) = rest.split_once(CID) {
+            let end = id
+                .find(|c: char| c.is_whitespace() || "\"'()<>".contains(c))
+                .unwrap_or(id.len());
+            if end > 0 {
+                shown.insert(id[..end].to_string());
+            }
+            rest = &id[end..];
+        }
+    }
+    shown
 }
 
 pub fn attachment_content(raw: &[u8], index: u32) -> Option<Vec<u8>> {
-    let message = MessageParser::new().parse(raw)?;
-    let part = message.attachments().nth(usize::try_from(index).ok()?)?;
-    Some(part.contents().to_vec())
+    let index = usize::try_from(index).ok()?;
+    parsed(raw, |message| {
+        let part = message.attachments().nth(index)?;
+        Some(part.contents().to_vec())
+    })?
 }
 
 fn addrs(address: Option<&Address<'_>>) -> Vec<Addr> {
@@ -311,7 +370,7 @@ fn addrs(address: Option<&Address<'_>>) -> Vec<Addr> {
             a.iter()
                 .map(|addr| Addr {
                     name: addr.name().map(one_line),
-                    address: addr.address().map(str::to_string),
+                    address: addr.address().map(one_line),
                 })
                 .collect()
         })
@@ -336,6 +395,10 @@ pub fn minute(rfc3339: &str) -> String {
         .take(MINUTE_CHARS)
         .map(|c| if c == 'T' { ' ' } else { c })
         .collect()
+}
+
+pub fn moment(received: &str, uid: u32) -> (Option<Timestamp>, u32) {
+    (received.parse().ok(), uid)
 }
 
 pub fn local_zoned(unix_seconds: i64) -> jiff::ZonedDateTime {
@@ -626,6 +689,68 @@ mod tests {
         assert_eq!(file.date, None);
         assert_eq!(file.subject, "");
         assert_eq!(file.body_source, BodySource::Text);
+    }
+
+    #[test]
+    fn a_multipart_mail_cut_off_before_its_end_keeps_text_and_attachments() {
+        let alternative = b"Content-Type: multipart/alternative; boundary=\"ZZ\"\r\n\r\n\
+            --ZZ\r\nContent-Type: text/plain\r\n\r\ntext v\r\n\
+            --ZZ\r\nContent-Type: text/html\r\n\r\n<p>html v</p>";
+        for end in ["", "\r\n", "\r\n--ZZ", "\r\n--ZZ--", "\r\n--ZZ--\r\n"] {
+            let file = convert(&[alternative, end.as_bytes()].concat(), meta());
+            assert_eq!(
+                (file.body.as_str(), file.body_source),
+                ("html v\n", BodySource::Html)
+            );
+            assert!(file.attachments.is_empty(), "{end:?}");
+        }
+
+        let mixed = b"Content-Type: multipart/mixed; boundary=ZZ\r\n\r\n\
+            --ZZ\r\nContent-Type: text/html\r\n\r\n<p>Hello</p>\r\n\
+            --ZZ\r\nContent-Type: application/pdf; name=a.pdf\r\n\
+            Content-Transfer-Encoding: base64\r\n\r\nQUJDRA==";
+        let file = convert(mixed, meta());
+        assert_eq!(file.body, "Hello\n");
+        assert_eq!(file.attachments.len(), 1);
+        assert_eq!(file.attachments[0].size, 4);
+        assert_eq!(attachment_content(mixed, 0).unwrap(), b"ABCD");
+
+        let inner = b"Content-Type: multipart/mixed; boundary=AA\r\n\r\n\
+            --AA\r\nContent-Type: multipart/alternative; boundary=BB\r\n\r\n\
+            --BB\r\nContent-Type: text/plain\r\n\r\ntext v\r\n\
+            --BB\r\nContent-Type: text/html\r\n\r\n<p>html v</p>\r\n\
+            --AA--\r\n";
+        let file = convert(inner, meta());
+        assert_eq!(
+            (file.body.as_str(), file.body_source),
+            ("text v\n", BodySource::Text)
+        );
+    }
+
+    #[test]
+    fn hostile_nesting_and_repeated_ids_end_soon() {
+        let nested = "Content-Type: message/rfc822\n\n".repeat(200_000);
+        convert(nested.as_bytes(), meta());
+        attachment_content(nested.as_bytes(), 0);
+
+        let ids = format!("Content-Type: text/html\n\nHi {}", "cid:".repeat(1_000_000));
+        assert!(convert(ids.as_bytes(), meta()).body.starts_with("Hi"));
+    }
+
+    #[test]
+    fn terminal_sequences_and_direction_marks_are_dropped() {
+        let raw = "From: \"a\u{1b}[31mb\"@example.com\r\n\
+            Subject: \u{202e}fdp\u{2066}.html\r\n\
+            Content-Type: text/plain; charset=utf-8\r\n\r\n\
+            one\rtwo\u{1b}]52;c;Y3VybA==\u{7}\r\n\tthree\u{9b}8m\r\n";
+        let file = convert(raw.as_bytes(), meta());
+        assert_eq!(file.subject, "fdp.html");
+        assert_eq!(file.body, "one\ntwo]52;c;Y3VybA==\n\tthree8m\n");
+        let address = file.from[0].address.as_deref().unwrap();
+        assert!(!address.contains(char::is_control), "{address:?}");
+
+        let html = "Content-Type: text/html\r\n\r\n<p>a&#27;[8mb</p>";
+        assert_eq!(convert(html.as_bytes(), meta()).body, "a[8mb\n");
     }
 
     #[test]

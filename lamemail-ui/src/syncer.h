@@ -27,6 +27,7 @@ public:
 signals:
     void runningChanged();
     void progressChanged();
+    void pushed(const QByteArray& line);
     void finished(bool ok, const QVariantMap& counts, const QString& error);
 
 private:

@@ -130,7 +130,7 @@ Item {
             width: parent.width
             height: Math.max(64, failureText.implicitHeight + 32)
 
-            Text {
+            PlainText {
                 id: failureText
                 anchors.left: parent.left
                 anchors.right: addButton.left
@@ -139,7 +139,6 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: form.failure
                 color: Theme.red
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize - 1
                 wrapMode: Text.Wrap
             }

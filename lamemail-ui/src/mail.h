@@ -30,11 +30,13 @@ class Mail : public QObject {
     Q_PROPERTY(QString answerFrom READ answerFrom NOTIFY changed)
     Q_PROPERTY(QVariantList answerTo READ answerTo NOTIFY changed)
     Q_PROPERTY(QVariantList answerCc READ answerCc NOTIFY changed)
+    Q_PROPERTY(QStringList redirected READ redirected NOTIFY changed)
     Q_PROPERTY(QString answerSubject READ answerSubject NOTIFY changed)
     Q_PROPERTY(QString forwardSubject READ forwardSubject NOTIFY changed)
     Q_PROPERTY(QString quote READ quote NOTIFY changed)
     Q_PROPERTY(QString signature READ signature NOTIFY changed)
     Q_PROPERTY(QVariantMap draft READ draft NOTIFY changed)
+    Q_PROPERTY(QString messageId READ messageId NOTIFY changed)
     Q_PROPERTY(QVariantList parts READ parts NOTIFY changed)
     Q_PROPERTY(QVariantList attachments READ attachments NOTIFY changed)
     Q_PROPERTY(bool flagged READ flagged WRITE setFlagged NOTIFY flaggedChanged)
@@ -63,11 +65,13 @@ public:
     QString answerFrom() const { return m_shown.answerFrom; }
     QVariantList answerTo() const { return m_shown.answerTo; }
     QVariantList answerCc() const { return m_shown.answerCc; }
+    QStringList redirected() const { return m_shown.redirected; }
     QString answerSubject() const { return m_shown.answerSubject; }
     QString forwardSubject() const { return m_shown.forwardSubject; }
     QString quote() const { return m_shown.quote; }
     QString signature() const { return m_shown.signature; }
     QVariantMap draft() const { return m_shown.draft; }
+    QString messageId() const { return m_shown.draft.value(QStringLiteral("draftId")).toString(); }
     QVariantList parts() const { return m_shown.parts; }
     QVariantList attachments() const { return m_shown.attachments; }
     bool flagged() const { return m_shown.flagged; }
@@ -97,6 +101,7 @@ private:
         QString answerFrom;
         QVariantList answerTo;
         QVariantList answerCc;
+        QStringList redirected;
         QString answerSubject;
         QString forwardSubject;
         QString quote;

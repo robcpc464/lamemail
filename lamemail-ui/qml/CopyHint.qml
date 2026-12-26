@@ -33,11 +33,10 @@ Rectangle {
             color: Theme.accent
         }
 
-        Text {
+        PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: Strings.copied
             color: Theme.foreground
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
         }
     }

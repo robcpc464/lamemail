@@ -13,22 +13,20 @@ Column {
     rightPadding: 24
     spacing: 4
 
-    Text {
+    PlainText {
         width: heading.width - heading.leftPadding - heading.rightPadding
         text: heading.title
         color: Theme.foregroundBright
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize + 3
         font.bold: true
         elide: Text.ElideRight
     }
 
-    Text {
+    PlainText {
         width: heading.width - heading.leftPadding - heading.rightPadding
         visible: text.length > 0
         text: heading.hint
         color: Theme.muted
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize
         wrapMode: Text.Wrap
     }

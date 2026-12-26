@@ -6,25 +6,34 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{
-    AttributeValue, MailboxDatum, MailboxListData, Outcome, Response, Status,
+    AttributeValue, MailboxDatum, MailboxListData, Outcome, RequestId, Response, ResponseCode,
+    Status,
 };
-use async_imap::types::{Flag, Mailbox, NameAttribute};
+use async_imap::types::{Flag, NameAttribute};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::time::timeout;
 
 use crate::folder_name;
 use crate::message::Flags;
-use crate::net::{self, CLOSED, KeptOpen, Refused, timed};
+use crate::net::{self, CLOSED, KeptOpen, RESPONSE_TIMEOUT, Refused};
 
-pub trait Wire: AsyncRead + AsyncWrite + Unpin + fmt::Debug + Send + Sync {}
+pub trait Wire: AsyncRead + AsyncWrite + Unpin + fmt::Debug + Send + Sync {
+    fn wait_at_most(&mut self, patience: Option<Duration>);
+}
 
-impl<S: AsyncRead + AsyncWrite + Unpin + fmt::Debug + Send + Sync> Wire for S {}
+impl<S: AsyncRead + AsyncWrite + Unpin + fmt::Debug + Send + Sync> Wire for KeptOpen<S> {
+    fn wait_at_most(&mut self, patience: Option<Duration>) {
+        KeptOpen::wait_at_most(self, patience);
+    }
+}
 
 pub type Session = async_imap::Session<Box<dyn Wire>>;
 
 pub const INBOX: &str = "INBOX";
 const INTERNAL_DATE: &str = "%d-%b-%Y %H:%M:%S %z";
 const UNAVAILABLE: &str = "[UNAVAILABLE]";
+const MAY_CREATE: &str = "\\*";
 
 #[derive(Debug)]
 pub struct CredentialError(pub String);
@@ -75,6 +84,13 @@ impl Folder {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct Mailbox {
+    pub uid_validity: Option<u32>,
+    pub exists: u32,
+    pub keywords: bool,
+}
+
 pub struct RawMessage {
     pub uid: u32,
     pub flags: Flags,
@@ -85,17 +101,19 @@ pub struct RawMessage {
 
 pub async fn connect(host: &str, port: u16, username: &str, password: &str) -> Result<Session> {
     let tls = net::tls(host, net::tcp(host, port).await?).await?;
-    login(Box::new(KeptOpen(tls)), username, password).await
+    login(Box::new(KeptOpen::new(tls)), username, password).await
 }
 
 async fn login(wire: Box<dyn Wire>, username: &str, password: &str) -> Result<Session> {
     let mut client = async_imap::Client::new(wire);
-    timed("greeting", client.read_response())
-        .await?
+    client
+        .read_response()
+        .await
         .context("reading the server greeting")?
         .context(CLOSED)?;
-    timed("LOGIN", client.login(username, password))
-        .await?
+    client
+        .login(username, password)
+        .await
         .map_err(|(err, _)| match err {
             async_imap::error::Error::No(info) | async_imap::error::Error::Bad(info) => {
                 let failed = format!("login as {username} failed: {}", server_words(&info));
@@ -109,16 +127,34 @@ async fn login(wire: Box<dyn Wire>, username: &str, password: &str) -> Result<Se
         })
 }
 
-pub async fn idle(mut session: Session, name: &str, limit: Duration) -> Result<(Session, bool)> {
-    examine(&mut session, name).await?;
+pub async fn idle(
+    mut session: Session,
+    known: Option<u32>,
+    limit: Duration,
+) -> Result<(Session, bool)> {
+    let exists = examine(&mut session, INBOX).await?.exists;
+    if known.is_some_and(|known| known != exists) {
+        return Ok((session, true));
+    }
+    session.as_mut().wait_at_most(None);
     let mut handle = session.idle();
-    timed("IDLE", handle.init()).await?.context("IDLE")?;
-    let (waiting, _stop) = handle.wait_with_timeout(limit);
-    let response = waiting.await.context("IDLE")?;
+    timeout(RESPONSE_TIMEOUT, handle.init())
+        .await
+        .context("IDLE")?
+        .context("IDLE")?;
+    let (waiting, _stop) = handle.wait();
+    let response = match timeout(limit, waiting).await {
+        Ok(response) => response.context("IDLE")?,
+        Err(_) => IdleResponse::Timeout,
+    };
     if response == IdleResponse::ManualInterrupt {
         bail!("IDLE: {CLOSED}");
     }
-    let session = timed("DONE", handle.done()).await?.context("DONE")?;
+    let mut session = timeout(RESPONSE_TIMEOUT, handle.done())
+        .await
+        .context("DONE")?
+        .context("DONE")?;
+    session.as_mut().wait_at_most(Some(RESPONSE_TIMEOUT));
     Ok((session, matches!(response, IdleResponse::NewData(_))))
 }
 
@@ -129,18 +165,22 @@ fn server_words(info: &str) -> &str {
         .unwrap_or(info)
 }
 
-async fn answered(
+enum Answer {
+    Done,
+    Refused(String),
+    GoOn,
+}
+
+async fn answer(
     session: &mut Session,
     label: &'static str,
-    command: &str,
+    tag: &RequestId,
     mut each: impl FnMut(&Response<'_>),
-) -> Result<Option<String>> {
-    let tag = timed(label, session.run_command(command))
-        .await?
-        .context(label)?;
+) -> Result<Answer> {
     loop {
-        let response = timed(label, session.read_response())
-            .await?
+        let response = session
+            .read_response()
+            .await
             .context(label)?
             .with_context(|| format!("{label}: {CLOSED}"))?;
         match response.parsed() {
@@ -148,18 +188,33 @@ async fn answered(
                 tag: done,
                 status,
                 outcome,
-            } if *done == tag => {
+            } if done == tag => {
                 return Ok(match status {
-                    Status::Ok => None,
-                    _ => Some(words(outcome)),
+                    Status::Ok => Answer::Done,
+                    _ => Answer::Refused(words(outcome)),
                 });
             }
             Response::Data {
                 status: Status::Bye,
                 outcome,
             } => bail!("{label}: {CLOSED}: {}", words(outcome)),
+            Response::Continue { .. } => return Ok(Answer::GoOn),
             other => each(other),
         }
+    }
+}
+
+async fn answered(
+    session: &mut Session,
+    label: &'static str,
+    command: &str,
+    each: impl FnMut(&Response<'_>),
+) -> Result<Option<String>> {
+    let tag = session.run_command(command).await.context(label)?;
+    match answer(session, label, &tag, each).await? {
+        Answer::Done => Ok(None),
+        Answer::Refused(words) => Ok(Some(words)),
+        Answer::GoOn => bail!("{label}: the server waits for more"),
     }
 }
 
@@ -240,43 +295,88 @@ fn special_of(attribute: &NameAttribute) -> Option<Special> {
 }
 
 pub async fn examine(session: &mut Session, name: &str) -> Result<Mailbox> {
-    timed("EXAMINE", session.examine(name))
-        .await?
-        .context("EXAMINE")
-}
-
-pub fn allows_keywords(mailbox: &Mailbox) -> bool {
-    mailbox.permanent_flags.contains(&Flag::MayCreate)
+    open(session, "EXAMINE", name).await
 }
 
 pub async fn select(session: &mut Session, name: &str) -> Result<Mailbox> {
-    timed("SELECT", session.select(name))
-        .await?
-        .map_err(|err| refused_or(err, &format!("SELECT {name}")))
+    open(session, "SELECT", name).await
 }
 
-pub async fn status(session: &mut Session, name: &str) -> Result<Mailbox> {
-    timed("STATUS", session.status(name, "(UIDNEXT UIDVALIDITY)"))
-        .await?
+async fn open(session: &mut Session, label: &'static str, name: &str) -> Result<Mailbox> {
+    let mut mailbox = Mailbox::default();
+    let command = format!("{label} {}", quoted(name)?);
+    let refused = answered(session, label, &command, |response| match response {
+        Response::MailboxData(MailboxDatum::Exists(count)) => mailbox.exists = *count,
+        Response::Data {
+            status: Status::Ok,
+            outcome,
+        } => match &outcome.code {
+            Some(ResponseCode::UidValidity(uid_validity)) => {
+                mailbox.uid_validity = Some(*uid_validity);
+            }
+            Some(ResponseCode::PermanentFlags(flags)) => {
+                mailbox.keywords = flags.iter().any(|flag| flag == MAY_CREATE);
+            }
+            _ => {}
+        },
+        _ => {}
+    })
+    .await?;
+    match refused {
+        None => Ok(mailbox),
+        Some(words) => Err(refusal(&format!("{label} {name}"), &words)),
+    }
+}
+
+fn quoted(name: &str) -> Result<String> {
+    if name.contains(['\r', '\n']) {
+        bail!("a folder name cannot hold a line break");
+    }
+    Ok(format!(
+        "\"{}\"",
+        name.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+pub async fn status(session: &mut Session, name: &str) -> Result<async_imap::types::Mailbox> {
+    session
+        .status(name, "(UIDNEXT UIDVALIDITY)")
+        .await
         .map_err(|err| refused_or(err, &format!("STATUS {name}")))
 }
 
 pub async fn create(session: &mut Session, name: &str) -> Result<()> {
-    timed("CREATE", session.create(name))
-        .await?
+    session
+        .create(name)
+        .await
         .map_err(|err| refused_or(err, &format!("CREATE {name}")))
 }
 
 pub async fn subscribe(session: &mut Session, name: &str) -> Result<()> {
-    timed("SUBSCRIBE", session.subscribe(name))
-        .await?
+    session
+        .subscribe(name)
+        .await
         .map_err(|err| refused_or(err, &format!("SUBSCRIBE {name}")))
 }
 
 pub async fn move_uids(session: &mut Session, uids: &[u32], name: &str) -> Result<()> {
-    timed("UID MOVE", session.uid_mv(uid_set(uids), name))
-        .await?
-        .map_err(|err| refused_or(err, &format!("UID MOVE {name}")))
+    let set = uid_set(uids);
+    if can(session, "MOVE").await? {
+        return session
+            .uid_mv(set, name)
+            .await
+            .map_err(|err| refused_or(err, &format!("UID MOVE {name}")));
+    }
+    session
+        .uid_copy(set, name)
+        .await
+        .map_err(|err| refused_or(err, &format!("UID COPY {name}")))?;
+    expunge(session, uids).await
+}
+
+async fn can(session: &mut Session, capability: &str) -> Result<bool> {
+    let capabilities = session.capabilities().await.context("CAPABILITY")?;
+    Ok(capabilities.has_str(capability))
 }
 
 fn refused_or(err: async_imap::error::Error, command: &str) -> anyhow::Error {
@@ -317,17 +417,28 @@ pub async fn store(session: &mut Session, uids: &[u32], flags: &str) -> Result<(
 }
 
 pub async fn append(session: &mut Session, name: &str, flags: &str, message: &[u8]) -> Result<()> {
-    timed("APPEND", session.append(name, Some(flags), None, message))
-        .await?
-        .map_err(|err| refused_or(err, &format!("APPEND {name}")))
+    let label = "APPEND";
+    let command = format!("{label} {} {flags} {{{}}}", quoted(name)?, message.len());
+    let tag = session.run_command(command).await.context(label)?;
+    let mut answered = answer(session, label, &tag, |_| {}).await?;
+    let asked = matches!(answered, Answer::GoOn);
+    if asked {
+        let wire = session.as_mut();
+        wire.write_all(message).await.context(label)?;
+        wire.write_all(b"\r\n").await.context(label)?;
+        wire.flush().await.context(label)?;
+        answered = answer(session, label, &tag, |_| {}).await?;
+    }
+    match answered {
+        Answer::Done if asked => Ok(()),
+        Answer::Refused(words) => Err(refusal(&format!("{label} {name}"), &words)),
+        _ => bail!("{label} {name}: the server did not take the message"),
+    }
 }
 
 pub async fn expunge(session: &mut Session, uids: &[u32]) -> Result<()> {
     store(session, uids, "+FLAGS.SILENT (\\Deleted)").await?;
-    let capabilities = timed("CAPABILITY", session.capabilities())
-        .await?
-        .context("CAPABILITY")?;
-    if capabilities.has_str("UIDPLUS") {
+    if can(session, "UIDPLUS").await? {
         let command = format!("UID EXPUNGE {}", uid_set(uids));
         change(session, "UID EXPUNGE", &command).await
     } else {
@@ -349,29 +460,55 @@ pub async fn fetch_flags(session: &mut Session, uids: &str) -> Result<BTreeMap<u
     Ok(map)
 }
 
-pub async fn fetch_messages(session: &mut Session, uids: &[u32]) -> Result<Vec<RawMessage>> {
+pub async fn fetch_flags_of(session: &mut Session, uids: &[u32]) -> Result<BTreeMap<u32, Flags>> {
     if uids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(BTreeMap::new());
     }
-    fetch_bodies(session, uid_set(uids)).await
+    fetch_flags(session, &uid_set(uids)).await
 }
 
-pub async fn fetch_from(session: &mut Session, first: u32) -> Result<Vec<RawMessage>> {
-    let mut messages = fetch_bodies(session, format!("{first}:*")).await?;
-    messages.retain(|message| message.uid >= first);
-    Ok(messages)
+pub async fn fetch_messages(
+    session: &mut Session,
+    uids: &[u32],
+    each: impl FnMut(RawMessage) -> Result<()>,
+) -> Result<()> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    fetch_bodies(session, &uid_set(uids), each).await
 }
 
-async fn fetch_bodies(session: &mut Session, set: String) -> Result<Vec<RawMessage>> {
-    let mut messages = Vec::new();
+pub async fn fetch_from(
+    session: &mut Session,
+    first: u32,
+    mut each: impl FnMut(RawMessage) -> Result<()>,
+) -> Result<()> {
+    fetch_bodies(session, &format!("{first}:*"), |message| {
+        if message.uid < first {
+            return Ok(());
+        }
+        each(message)
+    })
+    .await
+}
+
+async fn fetch_bodies(
+    session: &mut Session,
+    set: &str,
+    mut each: impl FnMut(RawMessage) -> Result<()>,
+) -> Result<()> {
+    let mut taken = Ok(());
     let command = format!("UID FETCH {set} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])");
     query(session, "UID FETCH", &command, |response| {
-        if let Response::Fetch(_, attributes) = response {
-            messages.extend(message_of(attributes));
+        if taken.is_ok()
+            && let Response::Fetch(_, attributes) = response
+            && let Some(message) = message_of(attributes)
+        {
+            taken = each(message);
         }
     })
     .await?;
-    Ok(messages)
+    taken
 }
 
 fn message_of(attributes: &[AttributeValue<'_>]) -> Option<RawMessage> {
@@ -432,45 +569,101 @@ fn flags_of(attributes: &[AttributeValue<'_>]) -> Flags {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::{Deref, DerefMut};
+    use std::sync::{Arc, Mutex};
+
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio::time::Instant;
 
     use super::*;
 
     type Script = Vec<(&'static str, &'static str)>;
+    type Missing = Arc<Mutex<Vec<&'static str>>>;
 
     const DONE: &str = "TAG OK done\r\n";
     const LIST: &str = "LIST \"\" *";
     const FLAGS: &str = "UID FETCH 1:* (FLAGS)";
     const SEEN: &str = "+FLAGS.SILENT (\\Seen)";
+    const KEEPALIVE: Duration = Duration::from_secs(120);
+    const STILL_HERE: &[u8] = b"* OK Still here\r\n";
+    const PLAIN: (&str, &str) = ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\nTAG OK done\r\n");
 
-    async fn logged_in(script: &[(&'static str, &'static str)]) -> Session {
-        let (client, server) = tokio::io::duplex(4096);
-        tokio::spawn(serve(server, script.to_vec()));
-        login(Box::new(KeptOpen(client)), "me", "secret")
-            .await
-            .unwrap()
+    struct Scripted {
+        session: Option<Session>,
+        missing: Missing,
     }
 
-    async fn serve(stream: DuplexStream, script: Script) {
+    impl Deref for Scripted {
+        type Target = Session;
+
+        fn deref(&self) -> &Session {
+            self.session.as_ref().unwrap()
+        }
+    }
+
+    impl DerefMut for Scripted {
+        fn deref_mut(&mut self) -> &mut Session {
+            self.session.as_mut().unwrap()
+        }
+    }
+
+    impl Drop for Scripted {
+        fn drop(&mut self) {
+            let missing = self.missing.lock().unwrap();
+            if !std::thread::panicking() {
+                assert!(missing.is_empty(), "never sent: {missing:?}");
+            }
+        }
+    }
+
+    async fn logged_in(script: &[(&'static str, &'static str)]) -> Scripted {
+        let missing: Missing =
+            Arc::new(Mutex::new(script.iter().map(|(asked, _)| *asked).collect()));
+        let (client, server) = tokio::io::duplex(4096);
+        tokio::spawn(serve(server, script.to_vec(), missing.clone()));
+        let session = login(Box::new(KeptOpen::new(client)), "me", "secret").await;
+        Scripted {
+            session: Some(session.unwrap()),
+            missing,
+        }
+    }
+
+    async fn serve(stream: DuplexStream, script: Script, missing: Missing) {
         let (reading, mut writing) = tokio::io::split(stream);
         let mut lines = BufReader::new(reading).lines();
         let mut reply = "* OK ready\r\n".to_string();
+        let mut waiting: Option<String> = None;
         loop {
             if writing.write_all(reply.as_bytes()).await.is_err() || reply.is_empty() {
                 return;
             }
-            let Ok(Some(line)) = lines.next_line().await else {
-                return;
+            let line = loop {
+                match timeout(KEEPALIVE, lines.next_line()).await {
+                    Ok(Ok(Some(line))) => break line,
+                    Ok(_) => return,
+                    Err(_) => writing.write_all(STILL_HERE).await.unwrap(),
+                }
             };
-            let (tag, command) = line.split_once(' ').unwrap();
+            let (tag, command) = match waiting.take() {
+                Some(tag) => (tag, line),
+                None => {
+                    let (tag, command) = line.split_once(' ').unwrap();
+                    (tag.to_string(), command.to_string())
+                }
+            };
+            missing.lock().unwrap().retain(|asked| *asked != command);
             let scripted = script.iter().find(|(asked, _)| *asked == command);
             reply = match scripted {
-                Some((_, reply)) if reply.contains("TAG") => reply.replace("TAG", tag),
+                Some((_, reply)) if reply.contains("TAG") => reply.replace("TAG", &tag),
+                Some((_, go_on)) if go_on.starts_with('+') => {
+                    waiting = Some(tag);
+                    go_on.to_string()
+                }
                 Some((_, cut_off)) => {
                     let _ = writing.write_all(cut_off.as_bytes()).await;
                     return;
                 }
-                None if command.starts_with("LOGIN ") => DONE.replace("TAG", tag),
+                None if command.starts_with("LOGIN ") => DONE.replace("TAG", &tag),
                 None => return,
             };
         }
@@ -583,6 +776,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nothing_is_asked_for_no_uids() {
+        let mut session = logged_in(&[]).await;
+        assert!(fetch_flags_of(&mut session, &[]).await.unwrap().is_empty());
+        fetch_messages(&mut session, &[], |_| Ok(())).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_message_comes_with_its_time_size_flags_and_body() {
         let fetch = "UID FETCH 7:8 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])";
         let fetched = "* 1 FETCH (UID 7 FLAGS (\\Answered) \
@@ -593,7 +793,13 @@ mod tests {
                        * 3 FETCH (FLAGS (\\Seen))\r\n\
                        TAG OK done\r\n";
         let mut session = logged_in(&[(fetch, fetched)]).await;
-        let messages = fetch_messages(&mut session, &[7, 8]).await.unwrap();
+        let mut messages = Vec::new();
+        fetch_messages(&mut session, &[7, 8], |message| {
+            messages.push(message);
+            Ok(())
+        })
+        .await
+        .unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].uid, 7);
         assert!(messages[0].flags.answered);
@@ -607,7 +813,13 @@ mod tests {
         assert_eq!(seconds_of("yesterday"), None);
 
         let mut session = logged_in(&[(fetch, "TAG NO Internal error\r\n")]).await;
-        assert!(fetch_messages(&mut session, &[7, 8]).await.is_err());
+        let refused = fetch_messages(&mut session, &[7, 8], |_| Ok(())).await;
+        assert!(refused.is_err());
+
+        let mut session = logged_in(&[(fetch, fetched)]).await;
+        let full = |_| bail!("the disk is full");
+        let failed = fetch_messages(&mut session, &[7, 8], full).await;
+        assert_eq!(words(&failed.unwrap_err()), "the disk is full");
     }
 
     #[tokio::test]
@@ -630,8 +842,9 @@ mod tests {
     async fn a_refused_login_gives_the_servers_words() {
         let attempt = |reply: &'static str| async move {
             let (client, server) = tokio::io::duplex(4096);
-            tokio::spawn(serve(server, vec![("LOGIN \"me\" \"secret\"", reply)]));
-            let logged_in = login(Box::new(KeptOpen(client)), "me", "secret").await;
+            let script = vec![("LOGIN \"me\" \"secret\"", reply)];
+            tokio::spawn(serve(server, script, Missing::default()));
+            let logged_in = login(Box::new(KeptOpen::new(client)), "me", "secret").await;
             logged_in.map(drop).unwrap_err()
         };
         let err = attempt("TAG NO Invalid credentials\r\n").await;
@@ -671,13 +884,12 @@ mod tests {
             "CAPABILITY",
             "* CAPABILITY IMAP4rev1 UIDPLUS\r\nTAG OK done\r\n",
         );
-        let plain = ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\nTAG OK done\r\n");
         let expunged = "* 1 EXPUNGE\r\nTAG OK done\r\n";
 
         let mut session = logged_in(&[deleted, with_uidplus, ("UID EXPUNGE 4", expunged)]).await;
         expunge(&mut session, &[4]).await.unwrap();
 
-        let mut session = logged_in(&[deleted, plain, ("EXPUNGE", expunged)]).await;
+        let mut session = logged_in(&[deleted, PLAIN, ("EXPUNGE", expunged)]).await;
         expunge(&mut session, &[4]).await.unwrap();
 
         let refusal = ("UID EXPUNGE 4", "TAG NO Permission denied\r\n");
@@ -685,5 +897,93 @@ mod tests {
         let err = expunge(&mut session, &[4]).await.unwrap_err();
         assert!(err.is::<Refused>());
         assert_eq!(words(&err), "UID EXPUNGE: Permission denied");
+    }
+
+    #[tokio::test]
+    async fn a_warning_while_a_folder_opens_is_no_refusal() {
+        let opened = "* 12 EXISTS\r\n\
+                      * NO [ALERT] Mailbox is at 95% of quota\r\n\
+                      * OK [UIDVALIDITY 7] UIDs valid\r\n\
+                      * OK [PERMANENTFLAGS (\\Seen \\*)] Flags permitted\r\n\
+                      TAG OK done\r\n";
+        let mut session = logged_in(&[("SELECT \"a \\\"b\\\"\"", opened)]).await;
+        let mailbox = select(&mut session, "a \"b\"").await.unwrap();
+        assert_eq!((mailbox.uid_validity, mailbox.exists), (Some(7), 12));
+        assert!(mailbox.keywords);
+        assert!(select(&mut session, "a\r\nb").await.is_err());
+
+        let gone = "TAG NO Mailbox doesn't exist\r\n";
+        let mut session = logged_in(&[("EXAMINE \"Old\"", gone)]).await;
+        let err = examine(&mut session, "Old").await.unwrap_err();
+        assert!(err.is::<Refused>());
+    }
+
+    #[tokio::test]
+    async fn without_move_messages_are_copied_and_expunged() {
+        let can_move = (
+            "CAPABILITY",
+            "* CAPABILITY IMAP4rev1 MOVE\r\nTAG OK done\r\n",
+        );
+        let mut session = logged_in(&[can_move, ("UID MOVE 4:5 \"Trash\"", DONE)]).await;
+        move_uids(&mut session, &[4, 5], "Trash").await.unwrap();
+
+        let copy = "UID COPY 4:5 \"Trash\"";
+        let deleted = ("UID STORE 4:5 +FLAGS.SILENT (\\Deleted)", DONE);
+        let mut session = logged_in(&[PLAIN, (copy, DONE), deleted, ("EXPUNGE", DONE)]).await;
+        move_uids(&mut session, &[4, 5], "Trash").await.unwrap();
+
+        let mut session = logged_in(&[PLAIN, (copy, "TAG NO Over quota\r\n")]).await;
+        let err = move_uids(&mut session, &[4, 5], "Trash").await.unwrap_err();
+        assert!(err.is::<Refused>());
+    }
+
+    #[tokio::test]
+    async fn a_message_refused_before_or_after_it_was_sent_is_refused() {
+        let command = "APPEND \"Sent\" (\\Seen) {5}";
+        let append = async |script: &[(&'static str, &'static str)]| {
+            let mut session = logged_in(script).await;
+            append(&mut session, "Sent", "(\\Seen)", b"hello").await
+        };
+        append(&[(command, "+ go ahead\r\n"), ("hello", DONE)])
+            .await
+            .unwrap();
+
+        let full = "TAG NO [OVERQUOTA] Quota exceeded\r\n";
+        for script in [
+            vec![(command, full)],
+            vec![(command, "+ go ahead\r\n"), ("hello", full)],
+        ] {
+            let err = append(&script).await.unwrap_err();
+            assert!(err.is::<Refused>());
+            assert!(words(&err).starts_with("APPEND Sent: "), "{err:#}");
+        }
+
+        let err = append(&[(command, "+ go ahead\r\n"), ("hello", "")]).await;
+        assert!(!err.unwrap_err().is::<Refused>());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_ends_after_its_limit_although_the_server_keeps_talking() {
+        let limit = Duration::from_secs(300);
+        let opened = ("EXAMINE \"INBOX\"", "* 3 EXISTS\r\nTAG OK done\r\n");
+        let idling = ("IDLE", "+ idling\r\n");
+        let wait = async |script: &[(&'static str, &'static str)], known| {
+            let mut scripted = logged_in(script).await;
+            let begun = Instant::now();
+            let waiting = idle(scripted.session.take().unwrap(), known, limit);
+            let (_, changed) = timeout(10 * limit, waiting).await.unwrap().unwrap();
+            (changed, begun.elapsed())
+        };
+
+        let (changed, took) = wait(&[opened, idling, ("DONE", DONE)], Some(3)).await;
+        assert!(!changed);
+        assert!(took >= limit && took < limit + KEEPALIVE, "{took:?}");
+
+        let (changed, took) = wait(&[opened], Some(2)).await;
+        assert!(changed && took < limit);
+
+        let arriving = ("IDLE", "+ idling\r\n* 4 EXISTS\r\n");
+        let (changed, took) = wait(&[opened, arriving, ("DONE", DONE)], None).await;
+        assert!(changed && took < limit);
     }
 }

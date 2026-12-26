@@ -14,7 +14,7 @@ Item {
     readonly property bool wide: width >= 1300
     property real mix: wide ? 1 : 0
     readonly property real secondWidth: mix * width * (1 - layout.firstWidth) + (1 - mix) * width
-    readonly property real secondHeight: mix * height + (1 - mix) * height * layout.secondHeight
+    readonly property real secondHeight: mix * height + (1 - mix) * Math.min(height * maximumSecondHeight, Math.max(260, height * layout.secondHeight))
 
     Behavior on mix { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
 

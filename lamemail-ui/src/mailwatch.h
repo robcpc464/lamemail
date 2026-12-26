@@ -1,5 +1,7 @@
 #pragma once
 
+#include "text.h"
+
 #include <QByteArray>
 #include <QMap>
 #include <QObject>
@@ -25,7 +27,7 @@ public:
 
     QStringList syncing() const { return m_syncing; }
     QStringList failing() const { return m_failures.keys(); }
-    QString failures() const;
+    QString failures() const { return accountLines(m_failures); }
     QVariantMap progress() const { return m_progress; }
 
     Q_INVOKABLE void start();
@@ -34,6 +36,7 @@ public:
 signals:
     void stateChanged();
     void synced();
+    void pushed(const QByteArray& line);
     void arrived(const QVariantList& mails);
     void stopped(const QString& message);
 

@@ -20,6 +20,7 @@ use crate::net::Refused;
 use crate::server::Server;
 use crate::settings::{self, Account, Settings};
 use crate::show::{self, Identities, Message};
+use crate::smtp::Postponed;
 use crate::{attachment, draft, list, output, store, sync};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -30,7 +31,7 @@ pub enum SentCopy {
     Failed,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Sent {
     pub account: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -460,7 +461,11 @@ pub async fn push(
         None => None,
     };
     let mut delivered = false;
+    let mut reachable = true;
     for outbound in outbox {
+        if !outbound.sent && !reachable {
+            continue;
+        }
         let attached = files.remove(&outbound.id).unwrap_or_else(|| Ok(Vec::new()));
         if !outbound.sent {
             let refused = match &attached {
@@ -470,7 +475,11 @@ pub async fn push(
                     Err(err) if err.is::<Refused>() => {
                         Some(fill(t().send_refused, &[&format!("{err:#}")]))
                     }
-                    Err(err) => return Err(err),
+                    Err(err) => {
+                        reachable = err.is::<Postponed>();
+                        pushed.fail(format!("{err:#}"));
+                        continue;
+                    }
                 },
             };
             if let Some(reason) = refused {
@@ -602,6 +611,7 @@ fn sent_folder<'a>(listed: &'a [Folder], account: &Account) -> Option<(&'a Folde
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
 
     use mail_parser::{MessageParser, MimeHeaders};
 
@@ -609,7 +619,9 @@ mod tests {
     use crate::imap::Special;
     use crate::message::MailFile;
     use crate::moving;
+    use crate::server::Access;
     use crate::settings::Smtp;
+    use crate::sync::Report;
     use crate::testing::{Fixture, assigned};
 
     const REPLY: Answer = Answer {
@@ -1032,6 +1044,98 @@ mod tests {
         );
         let flags = store::read_flags(&dir.join(&path)).unwrap();
         assert!(flags.has(crate::message::FORWARDED) && !flags.answered);
+        fs::remove_dir_all(&fixture.base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_passing_failure_keeps_the_mail_and_never_sends_it_twice() {
+        let mut fixture = Fixture::new("send-again");
+        fixture.account.smtp = Some(Smtp::new("smtp.example.com".to_string(), 465, None));
+        fixture.save();
+        fixture.sync().await;
+        let dir = &fixture.dir;
+        let note = |to: &str| {
+            let choice = compose::choice(None, &[to.into()], &[], &[], None).unwrap();
+            let mail = NewMail::prepare(dir, "private", false).unwrap();
+            let noted = mail.note(dir, &choice, &PLAIN, "Hi").unwrap();
+            noted.mail.message_id
+        };
+        let smtp = fixture.dev.join("private/.smtp");
+
+        let ids = [note("jane@example.com"), note("tom@example.com")];
+        fs::write(&smtp, "").unwrap();
+        let pushed = fixture.push().await;
+        assert_eq!((pushed.pushed, pushed.dropped.len()), (0, 0));
+        assert_eq!(pushed.error.unwrap().lines().count(), 1);
+        assert_eq!(
+            journal::waiting_mail(dir),
+            ids.each_ref().map(|id| (id.clone(), false))
+        );
+        fs::remove_file(&smtp).unwrap();
+
+        fixture.writable("Sent", false);
+        let (pushed, result) = fixture.try_push().await;
+        fixture.writable("Sent", true);
+        assert!(result.is_err() && pushed.sent.is_empty());
+        assert_eq!(
+            journal::waiting_mail(dir),
+            [(ids[0].clone(), true), (ids[1].clone(), false)]
+        );
+        fs::remove_file(submitted(&fixture, &ids[0])).unwrap();
+        let pushed = fixture.push().await;
+        assert_eq!((pushed.pushed, pushed.sent.len()), (2, 2));
+        assert_eq!(pushed.sent[0].copy, SentCopy::Saved);
+        assert!(!submitted(&fixture, &ids[0]).exists());
+        assert!(submitted(&fixture, &ids[1]).is_file());
+        assert!(journal::waiting_mail(dir).is_empty());
+        fs::remove_dir_all(&fixture.base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_mail_put_off_stops_neither_the_others_nor_the_sync_which_reports_the_push() {
+        let mut fixture = Fixture::new("send-postponed");
+        fixture.account.smtp = Some(Smtp::new("smtp.example.com".to_string(), 465, None));
+        fixture.save();
+        fixture.sync().await;
+        let dir = &fixture.dir;
+        for to in ["ann@later.test", "bob@example.invalid", "jane@example.com"] {
+            let choice = compose::choice(None, &[to.into()], &[], &[], None).unwrap();
+            let mail = NewMail::prepare(dir, "private", false).unwrap();
+            mail.note(dir, &choice, &PLAIN, "Hi").unwrap();
+        }
+        let arriving = fixture.dev.join("private/INBOX/2.eml");
+        fs::write(arriving, "Subject: two\r\n\r\nHi\r\n").unwrap();
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let report = Report::Events(Arc::new({
+            let lines = lines.clone();
+            move |event| {
+                let line = serde_json::to_value(&event).unwrap();
+                if line.get("pushed").is_some() {
+                    lines.lock().unwrap().push(line);
+                }
+            }
+        }));
+        let access = Access::Dev(fixture.dev.join("private"));
+        let synced = sync::sync_account(dir, "private", &fixture.account, access, &report);
+        assert_eq!(synced.await.unwrap().counts.new, 1);
+        let lines = lines.lock().unwrap();
+        let [line] = lines.as_slice() else {
+            panic!("{lines:?}");
+        };
+        assert_eq!(
+            (&line["account"], &line["pushed"]),
+            (&"private".into(), &1.into())
+        );
+        assert_eq!(line["sent"][0]["to"][0]["address"], "jane@example.com");
+        assert!(
+            line["dropped"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("550")
+        );
+        assert!(line["error"].as_str().unwrap().contains("451"));
+        assert_eq!(journal::waiting_mail(dir).len(), 1);
         fs::remove_dir_all(&fixture.base).unwrap();
     }
 }

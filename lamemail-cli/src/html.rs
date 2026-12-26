@@ -1,4 +1,4 @@
-use html5gum::{DefaultEmitter, StartTag, Token, Tokenizer};
+use html5gum::{DefaultEmitter, StartTag, State, Token, Tokenizer};
 
 use crate::reply::{MAX_QUOTE_DEPTH, SIGNATURE_SEPARATOR};
 
@@ -86,6 +86,7 @@ const IMPORTANT: &str = "!important";
 const NO_BREAK_SPACE: char = '\u{a0}';
 const CELL_SEPARATOR: &str = " · ";
 const ROW_TAG: &[u8] = b"<tr";
+const NOSCRIPT: &[u8] = b"noscript";
 const ROW_START: &str = "| ";
 const CELL_END: &str = " |";
 const RULE_CELL: &str = "|---";
@@ -149,7 +150,14 @@ pub fn to_text(html: &str) -> String {
 fn tokens(html: &str) -> impl Iterator<Item = Token> + '_ {
     let mut emitter = DefaultEmitter::default();
     emitter.naively_switch_states(true);
-    Tokenizer::new_with_emitter(html, emitter).flatten()
+    let mut tokenizer = Tokenizer::new_with_emitter(html, emitter);
+    std::iter::from_fn(move || {
+        let Ok(token) = tokenizer.next()?;
+        if matches!(&token, Token::StartTag(tag) if *tag.name == NOSCRIPT) {
+            tokenizer.set_state(State::Data);
+        }
+        Some(token)
+    })
 }
 
 #[derive(Default)]
@@ -429,7 +437,42 @@ struct Table {
     cells: usize,
     cell_line: usize,
     spanned: usize,
+    row: usize,
+    covered: Vec<usize>,
     ruled: bool,
+}
+
+impl Table {
+    fn next_row(&mut self) {
+        self.cells = 0;
+        self.spanned = 0;
+        self.row += 1;
+        while self.covered.pop_if(|until| *until <= self.row).is_some() {}
+    }
+
+    fn place(&mut self, columns: usize, rows: usize) -> usize {
+        let from = self.cells;
+        let at = (from..)
+            .find(|column| !self.is_covered(*column))
+            .unwrap_or(from);
+        self.cells = at + columns;
+        if rows > 1 {
+            let until = self.row + rows;
+            self.covered.resize(self.covered.len().max(self.cells), 0);
+            self.covered[at..self.cells].fill(until);
+        }
+        at - from
+    }
+
+    fn is_covered(&self, column: usize) -> bool {
+        self.covered
+            .get(column)
+            .is_some_and(|until| *until > self.row)
+    }
+
+    fn missing(&self) -> usize {
+        self.covered.len().saturating_sub(self.cells)
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -515,6 +558,7 @@ struct Converter {
     trailing_blank: usize,
     last_quote: usize,
     line_quote: usize,
+    outlook_quote: Option<(usize, usize)>,
     finished_lines: usize,
     written: usize,
     quote: usize,
@@ -733,7 +777,10 @@ impl Converter {
             "blockquote" if !is_indent(tag, style) => self.quote += 1,
             "div" if is_outlook_quote(tag, style) => {
                 self.block(Block::Paragraph);
-                self.quote += 1;
+                if self.outlook_quote != Some((self.written, self.quote)) {
+                    self.quote += 1;
+                    self.outlook_quote = Some((self.written, self.quote));
+                }
             }
             "pre" => self.pre += 1,
             "sub" => self.sub += 1,
@@ -752,11 +799,10 @@ impl Converter {
             "tr" => {
                 if let Some(table) = self.tables.last_mut() {
                     table.flat = self.flat_row && !table.data;
-                    table.cells = 0;
-                    table.spanned = 0;
+                    table.next_row();
                 }
             }
-            "td" | "th" => self.cell(column_span(tag)),
+            "td" | "th" => self.cell(span(tag, "colspan"), span(tag, "rowspan")),
             _ => {}
         }
         Role::Shown
@@ -851,7 +897,7 @@ impl Converter {
         }
     }
 
-    fn cell(&mut self, span: usize) {
+    fn cell(&mut self, columns: usize, rows: usize) {
         let Some(table) = self.tables.last_mut() else {
             if self.open {
                 self.gap = Gap::Cell;
@@ -859,12 +905,13 @@ impl Converter {
             return;
         };
         let first = table.cells == 0;
-        table.cells += span;
-        let spanned = std::mem::replace(&mut table.spanned, span - 1);
+        let skipped = table.place(columns, if table.data { rows } else { 1 });
+        let spanned = std::mem::replace(&mut table.spanned, columns - 1);
         let spread = !first && table.cell_line < self.finished_lines;
         if table.data {
-            if !first {
-                self.gap = Gap::Cells(self.gap.cells() + spanned + 1);
+            let passed = skipped + if first { 0 } else { spanned + 1 };
+            if passed > 0 {
+                self.gap = Gap::Cells(self.gap.cells() + passed);
             }
         } else if self.open {
             if spread {
@@ -1032,7 +1079,7 @@ impl Converter {
         image_only: bool,
         start: usize,
     ) -> Option<usize> {
-        let Some(previous) = self.previous.take().filter(|previous| {
+        let Some(mut previous) = self.previous.take().filter(|previous| {
             self.repeats(previous, href, text, image_only)
                 && self.follows(previous, start)
                 && self.line.is_char_boundary(previous.start)
@@ -1053,8 +1100,14 @@ impl Converter {
                     && self.line[previous.start..previous.end].starts_with('[')
                     && self.line[previous.start..previous.end].ends_with(&address) =>
             {
-                self.splice(previous.end - address.len()..previous.end, "");
-                self.splice(previous.start..previous.start + 1, "");
+                let between = &self.line[previous.end..start];
+                previous.text.push_str(between);
+                previous.text.push_str(text);
+                let longer = format!("{between}{}", &markdown(text, href)[1..]);
+                self.splice(previous.end - address.len()..self.line.len(), &longer);
+                previous.end = self.line.len();
+                self.previous = Some(previous);
+                return None;
             }
             _ => return Some(start),
         }
@@ -1293,8 +1346,8 @@ impl Converter {
     }
 
     fn close_row(&mut self) {
-        let spanned = self.tables.last().map_or(0, |table| table.spanned);
-        let empty = self.gap.cells() + spanned;
+        let missing = |table: &Table| table.spanned + table.missing();
+        let empty = self.gap.cells() + self.tables.last().map_or(0, missing);
         self.line.truncate(self.line.trim_end().len());
         self.line.push_str(&CELL_END.repeat(empty + 1));
     }
@@ -1522,8 +1575,8 @@ fn shifted(digit: char, zero: char) -> char {
     char::from_u32(u32::from(zero) + u32::from(digit) - u32::from('0')).unwrap_or(digit)
 }
 
-fn column_span(tag: &StartTag<()>) -> usize {
-    attribute(tag, "colspan")
+fn span(tag: &StartTag<()>, name: &str) -> usize {
+    attribute(tag, name)
         .and_then(|span| span.trim().parse().ok())
         .unwrap_or(1)
         .clamp(1, MAX_SPAN)
@@ -1612,6 +1665,74 @@ fn has_prefix(text: &str, prefix: &str) -> bool {
 mod tests {
     use super::to_text;
     use crate::reply::{Part, parts};
+
+    #[test]
+    fn what_a_browser_without_scripts_shows_is_text() {
+        assert_eq!(
+            to_text(
+                "<p>Hello</p><noscript><img height=1 width=1 src=\"https://t.example/o\">\
+                 <p>Please <a href=\"https://x.example\">click</a></p></noscript><p>End</p>"
+            ),
+            "Hello\n\nPlease [click](https://x.example)\n\nEnd\n"
+        );
+    }
+
+    #[test]
+    fn a_quote_header_right_in_a_quote_container_is_one_quote() {
+        let quoted = "> From: Jane\n>\n> Old text\n";
+        for header in [
+            "id=\"divRplyFwdMsg\"",
+            "style=\"border:none;border-top:solid #B5C4DF 1.0pt;padding:3.0pt 0in 0in 0in\"",
+        ] {
+            let html = format!(
+                "<div>New</div><div id=\"mail-editor-reference-message-container\"><hr>\
+                 <div {header}>From: Jane</div><p>Old text</p></div>"
+            );
+            assert_eq!(to_text(&html), format!("New\n\n{quoted}"));
+        }
+        let text = to_text(
+            "<div id=\"mail-editor-reference-message-container\"><p>Old text</p>\
+             <div id=\"divRplyFwdMsg\">From: Jane</div></div>",
+        );
+        assert!(text.contains("\n> > From: Jane"), "{text}");
+    }
+
+    #[test]
+    fn a_cell_over_several_rows_keeps_the_columns() {
+        let head = "<table><tr><th>Item</th><th>Size</th><th>Price</th></tr>";
+        let table = |rows: &str| to_text(&format!("{head}{rows}</table>"));
+        let named = "| Item | Size | Price |\n|---|---|---|\n";
+        assert_eq!(
+            table(
+                "<tr><td rowspan=2>Shirt</td><td>M</td><td>20</td></tr>\
+                 <tr><td>L</td><td>22</td></tr><tr><td>Hat</td><td>S</td><td>9</td></tr>"
+            ),
+            format!("{named}| Shirt | M | 20 |\n| | L | 22 |\n| Hat | S | 9 |\n")
+        );
+        assert_eq!(
+            table(
+                "<tr><td>Shirt</td><td rowspan=2>M</td><td rowspan=2>20</td></tr>\
+                 <tr><td>Hat</td></tr>"
+            ),
+            format!("{named}| Shirt | M | 20 |\n| Hat | | |\n")
+        );
+        assert_eq!(
+            table("<tr><td colspan=2 rowspan=2>Shirt</td><td>20</td></tr><tr><td>22</td></tr>"),
+            format!("{named}| Shirt | | 20 |\n| | | 22 |\n")
+        );
+    }
+
+    #[test]
+    fn many_joined_links_take_no_longer_than_their_text() {
+        let link = "<a href=http://e.example>[a]</a>";
+        assert_eq!(
+            to_text(&format!("{link} {link}<a href=http://e.example>b</a>")),
+            "[\\[a\\] \\[a\\] b](http://e.example)\n"
+        );
+        let begun = std::time::Instant::now();
+        to_text(&link.repeat(60_000));
+        assert!(begun.elapsed().as_secs() < 10);
+    }
 
     #[test]
     fn paragraphs_and_divs() {

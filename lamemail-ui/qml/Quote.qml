@@ -37,12 +37,11 @@ Column {
                 color: quote.expanded ? Theme.accent : Theme.muted
             }
 
-            Text {
+            PlainText {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, quote.width - 60)
                 text: quote.part.attribution || Strings.quote
                 color: quote.expanded ? Theme.foreground : Theme.muted
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize
                 elide: Text.ElideRight
             }

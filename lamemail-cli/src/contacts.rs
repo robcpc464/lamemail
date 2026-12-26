@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Write};
 use std::path::Path;
@@ -52,12 +53,7 @@ fn contacts(dir: &Path, settings: &Settings) -> Result<Vec<Contact>> {
         );
         mine.extend(own);
     }
-    mails.sort_by(|a, b| {
-        b.located
-            .time
-            .cmp(&a.located.time)
-            .then(b.located.uid.cmp(&a.located.uid))
-    });
+    mails.sort_by_cached_key(|seen| Reverse(message::moment(&seen.file.received, seen.file.uid)));
     let mut contacts = people(&mails, &mine);
     contacts.sort_by_key(|contact| !contact.written);
     Ok(contacts)

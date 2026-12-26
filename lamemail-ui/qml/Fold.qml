@@ -1,7 +1,6 @@
 import QtQuick
 
 Item {
-    id: fold
     property bool open: false
     default property alias content: column.data
 

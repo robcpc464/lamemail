@@ -13,6 +13,7 @@ Rectangle {
     property bool filtering: true
     property string kind
     property int clearable
+    readonly property int emptyingRoom: 100
     signal searchRequested()
     signal syncRequested()
     signal settingsRequested()
@@ -20,7 +21,6 @@ Rectangle {
     signal clearRequested()
 
     Item {
-        id: content
         anchors.centerIn: parent
         width: parent.width - 48
         height: parent.height
@@ -30,16 +30,17 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 14
 
-            Text {
+            PlainText {
                 anchors.verticalCenter: parent.verticalCenter
+                visible: implicitWidth + filters.spacing + kinds.width + bar.emptyingRoom + tools.width <= filters.parent.width
                 text: Strings.wordmark
                 color: Theme.foregroundBright
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize + 6
                 font.bold: true
             }
 
             Row {
+                id: kinds
                 anchors.verticalCenter: parent.verticalCenter
                 enabled: bar.filtering
                 opacity: enabled ? 1 : 0.4
@@ -68,13 +69,13 @@ Rectangle {
             anchors.left: filters.right
             anchors.leftMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            visible: bar.clearable > 0
+            visible: bar.clearable > 0 && room >= countSize.advanceWidth + 40
             spacing: 8
 
             readonly property string label: (bar.kind === "junk" ? Strings.junkToTrash : Strings.emptyTrash)
                                             .replace("{}", bar.clearable)
-            readonly property bool roomy: tools.x - emptying.x - divider.width - emptying.spacing - 16
-                                          >= labelSize.advanceWidth + 20
+            readonly property real room: tools.x - emptying.x - divider.width - emptying.spacing
+            readonly property bool roomy: room >= labelSize.advanceWidth + 36
 
             TextMetrics {
                 id: labelSize
@@ -83,13 +84,19 @@ Rectangle {
                 text: emptying.label
             }
 
+            TextMetrics {
+                id: countSize
+                font: labelSize.font
+                text: String(bar.clearable)
+            }
+
             Divider {
                 id: divider
             }
 
             Pill {
                 anchors.verticalCenter: parent.verticalCenter
-                text: emptying.roomy ? emptying.label : String(bar.clearable)
+                text: emptying.roomy ? emptying.label : countSize.text
                 icon: emptying.roomy ? "" : "trash"
                 tip: emptying.roomy ? "" : emptying.label
                 danger: true

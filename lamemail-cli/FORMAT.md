@@ -61,7 +61,7 @@ with `de`.
 ### `list --json`
 
 `lamemail list` prints one line per message across all accounts and
-folders, newest first (by `INTERNALDATE`, then UID). Without `--json` the
+folders, newest first (by `INTERNALDATE` to the second, then UID). Without `--json` the
 line is meant for people: `*` marks unread, then time, account, sender and
 subject. With `--json` each line is one JSON object, written once every
 file is read, because of the copies (below):
@@ -116,13 +116,21 @@ account failed, as without `--json`. Before that it prints its progress:
 a line when it starts on a folder and one after every 50 messages it
 fetched, `folder` being the local folder path within the account,
 `fetched` of `of` the messages it has to fetch there, and
-`folder_number` of `folders` where it stands in the account.
+`folder_number` of `folders` where it stands in the account. The first
+thing a sync does is to push the account's journal: when that dropped or
+sent something or left an error, it prints the line `push --json` prints
+for it (see "`flag`, `push` and `journal`"), told apart by `pushed`:
 
 ```json
+{"account":"private","pushed":1,"dropped":[{"message_id":"6a02df67665c7f09b3e1c4a8d2f05e71@example.com","reason":"the server refused the mail: jane@example.invalid: RCPT TO: 550 no such domain"}],"sent":[]}
 {"account":"private","folder":"inbox","fetched":50,"of":3000,"folder_number":3,"folders":12}
 {"account":"private","new":3,"removed":0,"updated":1}
 {"account":"business","error":"login as work@example.com failed: wrong password"}
 ```
+
+A mail that waits because the SMTP server did not take it (see "Sending")
+is an `error` of the push line only: the sync goes on. A push that breaks
+off is an `error` of both lines, since the sync ends with it.
 
 `new` counts messages written, `removed` messages deleted (also those of a
 folder that is gone from the server or no longer synchronized) and `updated` messages whose flags
@@ -146,12 +154,14 @@ ones) the way `sync` does, without being asked:
 - per account one connection: everything is synced once, then the inbox
   is opened with `EXAMINE` and the connection waits with `IDLE` (RFC 2177,
   offered by every common server). When the server reports a change in
-  the inbox (new mail, mail gone, flags changed by another client), the
-  inbox is synced at once. Every 15 minutes everything is synced, which
+  the inbox (new mail, mail gone, flags changed by another client), or
+  counts another number of messages when it opens the inbox than at the
+  last sync, the inbox is synced at once. Every 15 minutes everything is synced, which
   brings in the other folders: mail sorted by server filters and what
   other clients did
-- `IDLE` is renewed every 5 minutes, so a connection that died silently
-  (a router, a suspended laptop) is noticed within 5 minutes. A failed
+- `IDLE` is renewed every 5 minutes, also when the server keeps the
+  connection alive meanwhile (`* OK Still here`), so a connection that died
+  silently (a router, a suspended laptop) is noticed within 5 minutes. A failed
   connection is tried again after 30 seconds, then after twice the time,
   at most 5 minutes. A login the server refuses and a missing password are
   not tried again: that account is no longer watched until `watch` starts
@@ -165,8 +175,8 @@ ones) the way `sync` does, without being asked:
 
 Without `--json` it prints one line per sync as `sync` prints a folder,
 and one per arrived mail. With `--json` one line when a sync of an account
-starts, its progress as for `sync --json`, one when it is done, and one per
-failure:
+starts, its progress and its push as for `sync --json`, one when it is
+done, and one per failure:
 
 ```json
 {"account":"private","syncing":true}
@@ -226,9 +236,9 @@ the server folders first and ends with its summary, like the others.
 inside the sync folder works too). Without `--json` the output is meant for
 people: `From`, `To`, `Cc`, `Date` (received, local time), `Subject`,
 `Account`, `Folder` and one line per attachment, then a blank line and the
-text. With `--json` it is one JSON object on one line: the fields of
-`list --json` (`folder` being the local folder path, without `preview`)
-plus `message_id`, `in_reply_to`, `references`, `reply_to`, `bcc`, `body`,
+text, without control characters, so no mail can steer the terminal. With `--json` it is one JSON object on one line: the fields of
+`list --json` (`folder` being the local folder path, without `preview`
+and `pinned`) plus `message_id`, `in_reply_to`, `references`, `reply_to`, `bcc`, `body`,
 `body_source` and the full `attachments` list from the message file
 (not its `headers`), and
 the derived fields `own`, `forwarded` (as in `list`), `text`, `parts`,
@@ -396,7 +406,7 @@ echo "The plan, see attached." | lamemail send private --to jane@example.com --s
 
 - `--to`, `--cc` and `--bcc` take `address` or `Name <address>` and are
   repeated for more people; anything that is not a plain mail address ends
-  with exit code 1. An address given twice goes out once, in the first of
+  with exit code 1, so does a list of several in one value. An address given twice goes out once, in the first of
   To, Cc and Bcc that has it
 - `--from` sends from any address, such as an alias: `address` takes the
   name of the newest mail sent from it, else the one of the account's
@@ -517,11 +527,13 @@ appends a draft with `\Draft` and `\Seen` to the drafts folder and
 fetches the folder's new messages from its `UIDNEXT`; only when the new
 version arrived there, it deletes the older ones with the same
 `Message-ID` (`\Deleted` and `UID EXPUNGE`), so a server that keeps one
-message per `Message-ID` never loses the draft. Sending a mail deletes
+message per `Message-ID` never loses the draft. An older copy stays while
+an entry of the journal still takes an attachment from it. Sending a mail deletes
 the copies of its `Message-ID` in the drafts folder the same way, right
 after the SMTP server took it. These, the discarded drafts (below) and
 the mail deleted from the trash (see `delete`) are the only messages
-lamemail ever deletes for good; where the server has no `UIDPLUS`, the
+lamemail ever deletes for good (besides the source of a move on a server
+without `MOVE`, see `move`); where the server has no `UIDPLUS`, the
 plain `EXPUNGE` also removes what other clients flagged `\Deleted` in
 that folder.
 A version that is gone already is left alone. A draft whose attachment is
@@ -537,11 +549,14 @@ files; copies the server refuses to expunge are reported and keep their
 files. A discard is the last word on a copy: a later `flag` or `move` of
 it is not noted, and a copy that is gone by the push counts as done. A
 version whose `APPEND` was still running when the draft was discarded is
-expunged by that push once it arrived. With `--json` it prints the
-message files it noted:
+expunged by that push once it arrived. Where no draft has that
+`Message-ID`, a mail that waits to be sent leaves the journal and is not
+sent, unless the SMTP server already took it; without either it says that
+there was nothing to discard, with exit code 0. With `--json` it prints
+the message files it noted, and `mail` is true when it took a mail back:
 
 ```json
-{"account":"private","message_id":"6a02df67665c7f09b3e1c4a8d2f05e71@example.com","paths":["private/drafts/2026-09-22_1613-plan-7.json"]}
+{"account":"private","message_id":"6a02df67665c7f09b3e1c4a8d2f05e71@example.com","paths":["private/drafts/2026-09-22_1613-plan-7.json"],"mail":false}
 ```
 
 ### `flag`, `push` and `journal`
@@ -575,7 +590,7 @@ go as a range (`1:500`) in every UID set lamemail sends, so a large bundle
 stays within the length servers allow a command line. The pushed
 entries leave the journal, entries noted meanwhile stay. The server wins a
 conflict: an entry whose message is gone, whose folder changed its
-`UIDVALIDITY`, or whose `UID STORE` the server refuses, is dropped and
+`UIDVALIDITY`, or whose change the server refuses, is dropped and
 reported. A refusal the server marks `[UNAVAILABLE]` (RFC 5530) is no
 last word, for any command of the push: the push fails and the next one
 tries again. Every change can be sent twice
@@ -593,14 +608,19 @@ for the next push.
 {"account":"business","error":"connecting to imap.example.com:993 timed out"}
 ```
 
-`push --json` prints one line per account with entries; the exit code is
-1 when an account failed, and its entries stay. `pushed` counts the
-changes, moves, drafts, discards and mails that reached the server. An
-account whose mail waits because it has no SMTP server carries `error`
-beside `pushed`: everything else was pushed, the exit code is 1 too, and a
-`sync` goes on after a line on stderr. `lamemail journal --json` prints the
-waiting entries, one per line, the mail and the drafts as `send --json` and
-`draft --json` print them:
+`push --json` prints one line per account with entries, none when nothing
+waits, without waiting for a sync that runs then; the exit code is
+1 when an account failed, and what it did not push stays. `pushed` counts
+the changes, moves, drafts, discards and mails that reached the server. An
+account it could not connect to has `error` alone. Beside `pushed`,
+`dropped` and `sent`, which tell what was done all the same, `error` says
+why the push broke off or which mail waits (no SMTP server, or one that
+did not take it, see "Sending"), one reason per line.
+
+`lamemail journal` lists what waits; the line of a mail or a draft begins
+with its account and `Message-ID`, the arguments of `discard`. With
+`--json` it prints the waiting entries, one per line, the mail and the
+drafts as `send --json` and `draft --json` print them:
 
 ```json
 {"id":7,"path":"private/inbox/2026-09-15_1432-offer-for-project-4711.json","uidvalidity":1694771234,"action":"flag","change":"seen"}
@@ -636,8 +656,11 @@ the SMTP server refuses (a `5xx` reply to `MAIL FROM`,
 `RCPT TO` or the message, such as an unknown recipient) is dropped and
 reported with the server's words and its `message_id`; a UI can put it
 back as a draft. Everything else — no network, a refused login, a busy
-server (`4xx`) — ends the account's push with an error and the mail waits
-for the next one. A copy that fails for good (no sent folder, `APPEND`
+server or one that puts the recipient off (`4xx`) — leaves the mail
+waiting for the next push and is the `error` of this one; the rest of the
+push and a sync after it go on. After a `4xx` the next mail is tried,
+after any other failure no further one in this push. `lamemail discard`
+takes a waiting mail back. A copy that fails for good (no sent folder, `APPEND`
 refused) is reported with the sent mail, `copy` `failed` and the reason as
 `error`, and not tried again; one that fails for a passing reason is tried
 again by the next push, without sending the mail again.
@@ -685,7 +708,9 @@ or `notjunk` are noted in one journal edit, and a discarded draft cannot be
 moved. Until the push, `list`, `show` and `thread` show the message in a
 synchronized target folder with the target's style (see "Folder styles"). The push reads the target's `UIDNEXT`, moves
 all messages for one target with one `UID MOVE` (the flags go first, the
-move keeps them), removes their files from the source and fetches the
+move keeps them; a server without `MOVE` gets `UID COPY`, then `\Deleted`
+and `UID EXPUNGE` for the source, or the plain `EXPUNGE` without
+`UIDPLUS`), removes their files from the source and fetches the
 target's messages from that `UIDNEXT` on. A target without a local
 folder yet (the folder of a year) is looked up on the server by `LIST`;
 when no selectable folder has its path, a folder of a year is created by
@@ -1304,15 +1329,19 @@ means the folder is fetched anew by the next sync (see `account imap`).
 - `subject`, the names in `from`, `to` and the rest and the names of
   `attachments` are one line: a
   control character (a line break or tab, even one in an encoded word)
-  becomes a space, the ends are trimmed
+  becomes a space, the marks that turn the direction of writing around
+  (U+202A to U+202E, U+2066 to U+2069) are dropped, so `invoice.html`
+  cannot read as a PDF, and the ends are trimmed; the addresses likewise
 - `body` is the text part(s) joined with one blank line, line endings
-  normalised to `\n`, tidied: a line of nothing but spaces and invisible
+  normalised to `\n`, without control characters but the tab, tidied: a line of nothing but spaces and invisible
   characters (zero-width spaces and joiners, direction marks, fillers such
   as U+034F or U+3164) counts as blank, several blank lines become one and
   none lead or trail; `body_source` says where it came from: `text`,
   `html` (converted, HTML discarded) or `none`. An HTML part wins over
   its text alternative, which is taken as it is only where the HTML
-  leaves no text; a mail of text parts alone keeps them as they are
+  leaves no text; a mail of text parts alone keeps them as they are. A
+  multipart mail that ends without its closing boundary is read as if it
+  had one
 - HTML is converted by fixed rules, without CSS: paragraphs
   and headings are separated by one blank line, `div`s and table rows are
   lines and the cells of a row are joined by ` · `, lists become `- ` and
@@ -1327,7 +1356,7 @@ means the folder is fetched anew by the next sync (see `account imap`).
   without alt text, tracking pixels and invisible filler characters are
   dropped; the end tag `</br>` is a line break, as in a browser, and
   whitespace and `|` inside a link's address are written as `%20`
-  and `%7C`
+  and `%7C`; `<noscript>` is content like any other, no script runs
 - in a link, `[` and `]` of its text are escaped as `\[` and `\]`, `(`
   and `)` of its address written as `%28` and `%29`, struck text it
   begins with stays inside (`[~~was~~ now](url)`), and a `mailto:` link
@@ -1348,7 +1377,8 @@ means the folder is fetched anew by the next sync (see `account imap`).
   found by its markup, never by words: the original below an Outlook
   reply (the header block Word draws a line above, `divRplyFwdMsg`, the
   new Outlook's `mail-editor-reference-message-container`)
-  becomes `>` lines up to the end of the mail or of the quote around it,
+  becomes `>` lines up to the end of the mail or of the quote around it
+  (one of these right at the start of another is the same quote),
   a signature block (`gmail_signature`, `moz-signature`,
   `protonmail_signature_block`, the ids `Signature`, `AppleMailSignature`
   and `ms-outlook-mobile-signature`, in any case, so Templafy's
@@ -1365,7 +1395,8 @@ means the folder is fetched anew by the next sync (see `account imap`).
   (`<th>`), at least two, one of them with text, and with text and a
   `<td>` in a later row. Each row is one line, `| Scarf | | 12 € |`, the
   first row followed by `|---|---|---|`, an empty cell keeps its place,
-  a cell with `colspan` takes that many columns (16 at most), the blocks
+  a cell with `colspan` takes that many columns and one with `rowspan`
+  leaves its columns empty in the rows below (16 at most), the blocks
   and line breaks inside a cell become spaces and a `|` in a cell `\|`.
   Every other table is layout, its rows lines as above. A layout row of
   at least two cells with text, each of them one line (no break or
@@ -1410,8 +1441,8 @@ so that `watch` starts waiting right after it. Per folder:
    server UID are deleted, files whose flags changed are rewritten, files
    that cannot be read are deleted and fetched again
 4. missing UIDs are fetched in chunks of 50 with
-   `UID FETCH … (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])`, converted
-   and written atomically (temp file + rename)
+   `UID FETCH … (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])`, each
+   converted and written atomically (temp file + rename) as it arrives
 5. `last_sync` is updated
 
 A message moved on the server shows up as removed in one folder and new in

@@ -10,6 +10,8 @@ View {
     property bool accountChosen: false
     property bool openingDraft: false
     property bool noting: false
+    property var waiting: []
+    readonly property bool vacant: composer.people.length === 0 && composer.empty && composer.subject.trim().length === 0
     signal closeRequested()
     signal sendRequested(var job, string recipients)
     signal draftRequested(var job)
@@ -158,24 +160,31 @@ View {
             page.replyContinued(draft.parent, Object.assign(draft, { opened: draftMail.path }))
             return
         }
-        page.use(draftMail.account)
-        page.accountChosen = true
-        composer.restore(draft)
+        page.fill(draft, draftMail.account)
         composer.focusText()
         page.draftOpened()
     }
 
-    function forget(text) {
-        if (composer.text !== text)
-            return
+    function clear() {
         page.accountChosen = false
         composer.restore({ from: composer.defaultFrom, people: [], subject: "", text: "" })
         page.follow()
     }
 
     function restore(draft, account) {
-        if (composer.people.length > 0 || composer.text.trim().length > 0)
-            return
+        if (page.vacant)
+            page.fill(draft, account)
+        else
+            page.waiting.push({ draft: draft, account: account })
+    }
+
+    function interrupt(draft, account) {
+        if (!page.vacant)
+            page.waiting.push({ draft: composer.draft(), account: page.account })
+        page.fill(draft, account)
+    }
+
+    function fill(draft, account) {
         page.use(account)
         page.accountChosen = true
         composer.restore(draft)
@@ -186,6 +195,9 @@ View {
     onActiveChanged: {
         if (!active)
             return
+        const next = page.vacant ? page.waiting.shift() : undefined
+        if (next)
+            page.fill(next.draft, next.account)
         contacts.arrange()
         contacts.reload()
         accounts.reload()
@@ -281,19 +293,18 @@ View {
             flickable: list
         }
 
-        Text {
+        PlainText {
             anchors.centerIn: list
             width: list.width - 48
             visible: list.count === 0 && !contacts.loading
             horizontalAlignment: Text.AlignHCenter
             text: contacts.error.length > 0 ? contacts.error : (contacts.query.length > 0 ? Strings.noMatch : Strings.noContacts)
             color: contacts.error.length > 0 ? Theme.red : Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize + 1
             wrapMode: Text.Wrap
         }
 
-        Text {
+        PlainText {
             id: hint
             anchors.left: parent.left
             anchors.right: parent.right
@@ -303,7 +314,6 @@ View {
             verticalAlignment: Text.AlignVCenter
             text: Strings.pickHint
             color: Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
             elide: Text.ElideRight
         }

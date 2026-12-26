@@ -166,7 +166,7 @@ View {
                         color: entry.selected ? Theme.accent : Theme.muted
                     }
 
-                    Text {
+                    PlainText {
                         anchors.left: entryIcon.right
                         anchors.right: parent.right
                         anchors.leftMargin: 12
@@ -174,7 +174,6 @@ View {
                         anchors.verticalCenter: parent.verticalCenter
                         text: entry.modelData.title
                         color: entry.selected ? Theme.foregroundBright : Theme.foreground
-                        font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSize + 1
                         elide: Text.ElideRight
                         opacity: page.compact ? 0 : 1
@@ -193,7 +192,7 @@ View {
             }
         }
 
-        Text {
+        PlainText {
             id: version
             anchors.left: parent.left
             anchors.right: parent.right
@@ -206,7 +205,6 @@ View {
                                  + (page.updateShown ? " → " + Updates.latest : "")
             color: page.updateShown ? Theme.accent : versionHover.hovered ? Theme.foreground : Theme.muted
             Behavior on color { ColorAnimation { duration: 120 } }
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 2
             horizontalAlignment: page.compact ? Text.AlignHCenter : Text.AlignLeft
             elide: Text.ElideRight
@@ -477,12 +475,11 @@ View {
                                     }
                                 }
 
-                                Text {
+                                PlainText {
                                     visible: !program.usable
                                     text: !program.modelData.found ? Strings.aiNotFound
                                           : !program.modelData.running ? Strings.aiNotRunning : Strings.aiNoModel
                                     color: Theme.muted
-                                    font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontSize - 1
                                 }
                             }

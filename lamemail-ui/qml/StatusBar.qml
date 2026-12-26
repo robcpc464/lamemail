@@ -61,12 +61,11 @@ Rectangle {
             }
         }
 
-        Text {
+        PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: text.length > 0
             text: status.text
             color: status.tint
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
         }
 

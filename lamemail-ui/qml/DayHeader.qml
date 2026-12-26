@@ -8,7 +8,7 @@ Rectangle {
     width: parent ? parent.width : 0
     color: Theme.background
 
-    Text {
+    PlainText {
         id: label
         anchors.left: parent.left
         anchors.leftMargin: 24
@@ -16,7 +16,6 @@ Rectangle {
         anchors.bottomMargin: 8
         text: header.section.toUpperCase()
         color: Theme.muted
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize - 2
         font.bold: true
         font.letterSpacing: 1.2

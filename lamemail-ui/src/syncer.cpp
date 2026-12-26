@@ -30,6 +30,8 @@ void Syncer::read(const QByteArray& out)
             continue;
         if (const auto progress = progressFromJson(line))
             setProgress(progress->toMap());
+        else if (isPushLine(line))
+            emit pushed(line);
         else
             m_results += fromJsonLines(line, syncResultFromJson);
     }

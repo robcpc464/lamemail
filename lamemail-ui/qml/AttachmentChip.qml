@@ -39,21 +39,19 @@ Rectangle {
             }
         }
 
-        Text {
+        PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: text.length > 0
             text: chip.name
             color: Theme.foreground
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
         }
 
-        Text {
+        PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: text.length > 0
             text: chip.size
             color: Theme.muted
-            font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSize - 1
         }
     }

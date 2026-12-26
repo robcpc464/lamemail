@@ -13,7 +13,7 @@ fix is out.
 
 Helpful in a report:
 
-- the commit you tried
+- the version (`lamemail --version`), for a build of your own the commit
 - what you did and what happened, as exact as you can
 - a message that shows it
 
@@ -23,7 +23,7 @@ enough, the fix is written here.
 
 ## Supported versions
 
-Only the latest commit of the default branch. There are no releases yet.
+Only the latest release.
 
 ## What counts
 

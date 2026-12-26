@@ -13,6 +13,7 @@ Flow {
     property string from
     readonly property string domain: defaultFrom.includes("@") ? defaultFrom.slice(defaultFrom.lastIndexOf("@")) : ""
     property var people: []
+    property list<string> redirected: []
     property alias typed: input.text
     readonly property var kinds: ["to", "cc", "bcc"]
     readonly property int line: 28
@@ -59,16 +60,20 @@ Flow {
     }
 
     function commit() {
-        const text = input.text.trim()
-        const named = text.match(/^(.*)<([^<>]+)>$/)
-        if (!text.includes("@") || (text.includes("<") && !named))
-            return false
-        envelope.include({
-            name: named ? named[1].trim().replace(/^"|"$/g, "") : "",
-            address: named ? named[2].trim() : text
-        }, "to")
-        input.text = ""
-        return true
+        let rest = ""
+        let found = false
+        for (const piece of input.text.match(/[^@]*@[^\s,;<>]*>?|[^@]+$/g) ?? []) {
+            rest = rest.concat(piece).replace(/^[\s,;]+/, "")
+            const person = rest.match(/^(.*?)[\s<]*([^\s<>,;"]+@[^\s<>,;"]+)>?$/)
+            if (!person)
+                continue
+            envelope.include({ name: person[1].trim().replace(/^"|"$/g, ""), address: person[2] }, "to")
+            rest = ""
+            found = true
+        }
+        if (found)
+            input.text = rest
+        return found
     }
 
     function removeAt(index) {
@@ -194,26 +199,24 @@ Flow {
                 }
             }
 
-            Text {
+            PlainText {
                 height: envelope.line
                 verticalAlignment: Text.AlignVCenter
                 text: envelope.domain
                 color: fromField.activeFocus ? Theme.muted : Theme.foreground
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSize
                 Behavior on color { ColorAnimation { duration: 120 } }
             }
         }
     }
 
-    Text {
+    PlainText {
         height: envelope.line
         leftPadding: 2
         rightPadding: 4
         verticalAlignment: Text.AlignVCenter
         text: "\u2192"
         color: Theme.muted
-        font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSize + 1
     }
 
@@ -224,6 +227,9 @@ Flow {
             id: chip
             required property var modelData
             required property int index
+            readonly property bool named: modelData.name.length > 0
+            readonly property bool redirected: named && envelope.redirected.includes(modelData.address)
+            readonly property real room: (envelope.width - 80) / (redirected ? 2 : 1)
             readonly property string label: ({ cc: Strings.ccKind, bcc: Strings.bccKind })[modelData.kind] ?? ""
             readonly property color tint: ({ cc: Theme.accent, bcc: Theme.yellow })[modelData.kind] ?? Theme.line
             width: chipRow.implicitWidth + 16
@@ -242,6 +248,11 @@ Flow {
                 onClicked: envelope.cycle(chip.index)
             }
 
+            Tip {
+                visible: chipArea.containsMouse && chip.named
+                text: chip.modelData.address
+            }
+
             Row {
                 id: chipRow
                 anchors.centerIn: parent
@@ -254,12 +265,23 @@ Flow {
                     tint: chip.tint
                 }
 
-                Text {
+                PlainText {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: chip.modelData.name.length > 0 ? chip.modelData.name : chip.modelData.address
+                    width: Math.min(implicitWidth, chip.room)
+                    text: chip.named ? chip.modelData.name : chip.modelData.address
                     color: Theme.foreground
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSize - 1
+                    elide: Text.ElideRight
+                }
+
+                PlainText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, chip.room)
+                    visible: chip.redirected
+                    text: chip.modelData.address
+                    color: Theme.muted
+                    font.pixelSize: Theme.fontSize - 2
+                    elide: Text.ElideMiddle
                 }
 
                 Icon {

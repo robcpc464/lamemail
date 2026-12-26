@@ -9,14 +9,14 @@ use jiff::ZonedDateTime;
 use serde::Serialize;
 
 use crate::i18n::{fill, t};
-use crate::imap::RawMessage;
+use crate::imap::{self, RawMessage};
+use crate::journal::{self, PushLine, Pushed};
 use crate::kind::{self, Kinds};
 use crate::message::{self, MailFile, Meta};
-use crate::send::Sent;
+use crate::output;
 use crate::server::{Access, Server};
 use crate::settings::{self, Account};
 use crate::store::{self, FolderState};
-use crate::{imap, journal};
 
 const FETCH_CHUNK: usize = 50;
 const PROGRESS_EVERY: usize = 500;
@@ -58,17 +58,37 @@ pub struct Progress {
     pub folders: usize,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Event {
+    Progress(Progress),
+    Pushed(PushLine),
+}
+
 #[derive(Clone)]
 pub enum Report {
     #[cfg(test)]
     Quiet,
     Text,
-    Progress(Arc<dyn Fn(Progress) + Send + Sync>),
+    Events(Arc<dyn Fn(Event) + Send + Sync>),
 }
 
 impl Report {
     fn text(&self) -> bool {
         matches!(self, Report::Text)
+    }
+
+    fn pushed(&self, account: &str, pushed: Pushed) {
+        let telling = pushed.is_worth_a_line();
+        let line = PushLine {
+            account: account.to_string(),
+            pushed,
+        };
+        match self {
+            Report::Text if telling || line.pushed.pushed > 0 => output::line(&line.text()),
+            Report::Events(report) if telling => report(Event::Pushed(line)),
+            _ => {}
+        }
     }
 }
 
@@ -83,15 +103,15 @@ struct Step<'a> {
 
 impl Step<'_> {
     fn fetched(&self, fetched: usize, of: usize) {
-        if let Report::Progress(report) = self.report {
-            report(Progress {
+        if let Report::Events(report) = self.report {
+            report(Event::Progress(Progress {
                 account: self.id.to_string(),
                 folder: self.folder.clone(),
                 fetched,
                 of,
                 folder_number: self.number,
                 folders: self.count,
-            });
+            }));
         }
     }
 }
@@ -116,19 +136,13 @@ pub async fn sync_folders(
     scope: Scope,
     report: &Report,
 ) -> Result<Synced> {
-    let pushed = journal::push_account(server, dir, id).await?;
-    if report.text() && pushed.pushed > 0 {
-        println!("{}", fill(t().push_done, &[&id, &pushed.pushed]));
-        for line in pushed.sent.iter().flat_map(Sent::lines) {
-            println!("{line}");
-        }
+    let mut pushed = Pushed::default();
+    let result = journal::push_account(server, dir, id, &mut pushed).await;
+    if let Err(err) = &result {
+        pushed.fail(format!("{err:#}"));
     }
-    for dropped in &pushed.dropped {
-        eprintln!("{}", dropped.text());
-    }
-    if let Some(error) = &pushed.error {
-        eprintln!("{error}");
-    }
+    report.pushed(id, pushed);
+    result?;
     let account_dir = dir.join(id);
     let folders = server.list_folders().await?;
     if !folders.iter().any(imap::Folder::is_inbox) {
@@ -167,10 +181,10 @@ pub async fn sync_folders(
                     ..Counts::default()
                 };
                 if report.text() {
-                    println!(
-                        "{}",
-                        fill(t().folder_removed, &[&store::relative(&folder_dir, dir)])
-                    );
+                    output::line(&fill(
+                        t().folder_removed,
+                        &[&store::relative(&folder_dir, dir)],
+                    ));
                 }
             }
         }
@@ -225,7 +239,7 @@ fn assign_folders(
     if report.text()
         && let Some(note) = Kinds::of(&account).note(id)
     {
-        println!("{note}");
+        output::line(&note);
     }
     Ok(account)
 }
@@ -259,10 +273,11 @@ pub async fn fetch_new(
     first: u32,
 ) -> Result<()> {
     server.examine(imap_name).await?;
-    for raw in server.fetch_from(first).await? {
-        write_message(folder_dir, id, imap_name, raw)?;
-    }
-    Ok(())
+    server
+        .fetch_from(first, |raw| {
+            write_message(folder_dir, id, imap_name, raw).map(drop)
+        })
+        .await
 }
 
 async fn sync_folder(
@@ -286,7 +301,7 @@ async fn sync_folder(
         Some(state) if state.uidvalidity == mailbox.uid_validity => state,
         Some(_) => {
             if progress {
-                println!("{}", fill(t().uidvalidity_changed, &[&name]));
+                output::line(&fill(t().uidvalidity_changed, &[&name]));
             }
             removed = store::clear_messages(folder_dir)?;
             fresh
@@ -339,14 +354,17 @@ async fn sync_folder(
     let mut next_report = PROGRESS_EVERY;
     step.fetched(added, total);
     for chunk in missing.chunks(FETCH_CHUNK) {
-        for raw in server.fetch_messages(chunk).await? {
-            let (path, _) = write_message(folder_dir, id, &folder.name, raw)?;
-            written.push(path);
-            added += 1;
-        }
+        server
+            .fetch_messages(chunk, |raw| {
+                let (path, _) = write_message(folder_dir, id, &folder.name, raw)?;
+                written.push(path);
+                added += 1;
+                Ok(())
+            })
+            .await?;
         step.fetched(added, total);
         if progress && added >= next_report && added < total {
-            println!("{}", fill(t().folder_progress, &[&name, &added, &total]));
+            output::line(&fill(t().folder_progress, &[&name, &added, &total]));
             next_report += PROGRESS_EVERY;
         }
     }
@@ -354,10 +372,10 @@ async fn sync_folder(
     state.last_sync = Some(message::format_rfc3339(&ZonedDateTime::now()));
     store::write_state(folder_dir, &state)?;
     if progress {
-        println!(
-            "{}",
-            fill(t().folder_summary, &[&name, &added, &removed, &updated])
-        );
+        output::line(&fill(
+            t().folder_summary,
+            &[&name, &added, &removed, &updated],
+        ));
     }
     Ok(Counts {
         new: added,
@@ -401,9 +419,12 @@ mod tests {
             "me@example.com".to_string(),
         );
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let report = Report::Progress(Arc::new({
+        let report = Report::Events(Arc::new({
             let seen = seen.clone();
-            move |progress| seen.lock().unwrap().push(progress)
+            move |event| match event {
+                Event::Progress(progress) => seen.lock().unwrap().push(progress),
+                Event::Pushed(line) => panic!("nothing was pushed: {line:?}"),
+            }
         }));
         let dir = base.join("mirror");
         configured(&dir, &account);

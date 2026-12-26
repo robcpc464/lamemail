@@ -2,7 +2,6 @@
 
 #include "entry.h"
 #include "lamemail.h"
-#include "text.h"
 
 #include <QDebug>
 #include <QVariantMap>
@@ -41,14 +40,6 @@ MailWatch::~MailWatch()
     m_process->disconnect(this);
     m_process->terminate();
     m_process->waitForFinished(stopMs);
-}
-
-QString MailWatch::failures() const
-{
-    QStringList lines;
-    for (auto failure = m_failures.cbegin(); failure != m_failures.cend(); ++failure)
-        lines.append(failure.key() + QStringLiteral(": ") + failure.value());
-    return lines.join(QLatin1Char('\n'));
 }
 
 void MailWatch::start()
@@ -120,6 +111,10 @@ void MailWatch::handle(const QByteArray& line)
 {
     if (line.trimmed().isEmpty())
         return;
+    if (isPushLine(line)) {
+        emit pushed(line);
+        return;
+    }
     QString problem;
     const auto parsed = watchLineFromJson(line, &problem);
     if (!parsed) {

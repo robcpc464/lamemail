@@ -40,6 +40,7 @@ mod watch;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -177,14 +178,14 @@ enum Command {
     )]
     Draft(Compose),
     #[command(
-        about = "Delete a saved draft for good: a version waiting in the journal is dropped, its copies in the drafts folder are expunged with the next push"
+        about = "Delete a saved draft for good: a version waiting in the journal is dropped, its copies in the drafts folder are expunged with the next push; or take back a mail that waits to be sent"
     )]
     Discard {
         #[arg(help = "Account id")]
         id: String,
         #[arg(
             value_name = "MESSAGE-ID",
-            help = "Message-ID of the draft, as `draft --json` prints it"
+            help = "Message-ID of the draft or the mail, as `journal` prints it while it waits"
         )]
         message_id: String,
         #[arg(
@@ -966,14 +967,14 @@ async fn account(dir: &Path, dev: Option<&Path>, action: AccountCommand) -> Resu
             println!("{}", fill(t().color_set, &[&id, &color.as_str()]));
         }
         AccountCommand::Signature { id } => {
-            let account = settings.account_mut(&id)?;
-            account.signature = settings::signature(&send::read_text()?);
-            let template = if account.signature.is_some() {
+            settings.account(&id)?;
+            let signature = settings::signature(&send::read_text()?);
+            let template = if signature.is_some() {
                 t().signature_set
             } else {
                 t().signature_removed
             };
-            settings::save(dir, &settings)?;
+            settings::change(dir, &id, |account| account.signature = signature)?;
             println!("{}", fill(template, &[&id]));
         }
         AccountCommand::Context { id, folder } => {
@@ -1294,25 +1295,21 @@ async fn sync(dir: &Path, dev: Option<&Path>, ids: Vec<String>, json: bool) -> R
     let _lock = store::wait_for_lock(dir)?;
     let accounts = settings::load(dir)?.chosen(ids)?;
 
-    let mut jobs = Vec::with_capacity(accounts.len());
-    for (id, account) in accounts {
-        let access = access(dev, &id)?;
-        jobs.push((id, account, access));
-    }
-
     let report = if json {
-        sync::Report::Progress(std::sync::Arc::new(|progress| {
-            output::stdout(|out| output::json_line(out, &progress)).ok();
+        sync::Report::Events(Arc::new(|event| {
+            output::stdout(|out| output::json_line(out, &event)).ok();
         }))
     } else {
         sync::Report::Text
     };
     let mut tasks = JoinSet::new();
-    for (id, account, access) in jobs {
+    for (id, account) in accounts {
+        let access = access(dev, &id);
         let dir = dir.to_path_buf();
         let report = report.clone();
         tasks.spawn(async move {
-            let result = sync::sync_account(&dir, &id, &account, access, &report).await;
+            let result =
+                async { sync::sync_account(&dir, &id, &account, access?, &report).await }.await;
             (id, result)
         });
     }
@@ -1336,7 +1333,7 @@ async fn sync(dir: &Path, dev: Option<&Path>, ids: Vec<String>, json: bool) -> R
             continue;
         }
         match result {
-            Ok(_) => println!("{}", fill(t().sync_done, &[&id])),
+            Ok(_) => output::line(&fill(t().sync_done, &[&id])),
             Err(err) => eprintln!("{}", fill(t().sync_failed, &[&id, &format!("{err:#}")])),
         }
     }

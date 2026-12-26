@@ -12,10 +12,11 @@ use tokio::time::Instant;
 use crate::compose::{File, Outgoing};
 use crate::flag::Change;
 use crate::i18n::{fill, t};
-use crate::imap::{self, CredentialError, Folder, RawMessage, Special};
+use crate::imap::{self, CredentialError, Folder, INBOX, RawMessage, Special};
 use crate::message::Flags;
-use crate::net::{Refused, timed};
+use crate::net::Refused;
 use crate::settings::{Account, Smtp};
+use crate::smtp::Postponed;
 use crate::{keyring, smtp, store};
 
 const UIDVALIDITY_FILE: &str = ".uidvalidity";
@@ -25,6 +26,7 @@ const READ_ONLY_FILE: &str = ".readonly";
 const DELIMITER: &str = "/";
 const SUBMITTED_DIR: &str = ".smtp";
 const DEV_REFUSED_DOMAIN: &str = ".invalid";
+const DEV_POSTPONED_DOMAIN: &str = ".test";
 const DEV_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
@@ -49,6 +51,7 @@ pub struct Server {
     smtp: Option<Smtp>,
     username: String,
     access: Access,
+    in_inbox: Option<u32>,
 }
 
 enum Link {
@@ -113,6 +116,7 @@ impl Server {
             smtp: account.smtp.clone(),
             username: account.username.clone(),
             access,
+            in_inbox: None,
         })
     }
 
@@ -137,12 +141,15 @@ impl Server {
                 smtp::send(&smtp_login(smtp, &self.username, password), &envelope).await
             }
             Access::Dev(root) => {
-                if let Some(refused) = outgoing
-                    .recipients()
-                    .into_iter()
-                    .find(|address| address.ends_with(DEV_REFUSED_DOMAIN))
-                {
-                    bail!(Refused(format!("{refused}: RCPT TO: 550 no such domain")));
+                for address in outgoing.recipients() {
+                    if address.ends_with(DEV_REFUSED_DOMAIN) {
+                        bail!(Refused(format!("{address}: RCPT TO: 550 no such domain")));
+                    }
+                    if address.ends_with(DEV_POSTPONED_DOMAIN) {
+                        bail!(Postponed(format!(
+                            "{address}: RCPT TO: 451 try again later"
+                        )));
+                    }
                 }
                 let dir = root.join(SUBMITTED_DIR);
                 fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -177,10 +184,13 @@ impl Server {
                 } else {
                     imap::examine(session, name).await?
                 };
+                if name.eq_ignore_ascii_case(INBOX) {
+                    self.in_inbox = Some(mailbox.exists);
+                }
                 Ok(Mailbox {
                     uid_validity: mailbox.uid_validity.context("server sent no UIDVALIDITY")?,
                     exists: mailbox.exists,
-                    keywords: imap::allows_keywords(&mailbox),
+                    keywords: mailbox.keywords,
                 })
             }
             Link::Dev { root, selected } => {
@@ -208,7 +218,7 @@ impl Server {
 
     pub async fn fetch_flags_of(&mut self, uids: &[u32]) -> Result<BTreeMap<u32, Flags>> {
         match &mut self.link {
-            Link::Imap(session) => imap::fetch_flags(session, &imap::uid_set(uids)).await,
+            Link::Imap(session) => imap::fetch_flags_of(session, uids).await,
             Link::Dev { selected, .. } => Ok(uids
                 .iter()
                 .filter_map(|uid| {
@@ -220,14 +230,17 @@ impl Server {
         }
     }
 
-    pub async fn fetch_messages(&mut self, uids: &[u32]) -> Result<Vec<RawMessage>> {
+    pub async fn fetch_messages(
+        &mut self,
+        uids: &[u32],
+        mut each: impl FnMut(RawMessage) -> Result<()>,
+    ) -> Result<()> {
         match &mut self.link {
-            Link::Imap(session) => imap::fetch_messages(session, uids).await,
+            Link::Imap(session) => imap::fetch_messages(session, uids, each).await,
             Link::Dev { selected, .. } => uids
                 .iter()
                 .filter_map(|uid| selected.get_key_value(uid))
-                .map(|(uid, message)| read_dev_message(*uid, message))
-                .collect(),
+                .try_for_each(|(uid, message)| each(read_dev_message(*uid, message)?)),
         }
     }
 
@@ -240,10 +253,13 @@ impl Server {
         if self.examine(folder).await?.uid_validity != uidvalidity {
             bail!(Refused(t().folder_changed.to_string()));
         }
-        let message = self.fetch_messages(&[uid]).await?.into_iter().next();
-        Ok(message
-            .ok_or_else(|| Refused(t().message_gone.to_string()))?
-            .body)
+        let mut body = None;
+        self.fetch_messages(&[uid], |message| {
+            body = Some(message.body);
+            Ok(())
+        })
+        .await?;
+        Ok(body.ok_or_else(|| Refused(t().message_gone.to_string()))?)
     }
 
     pub async fn store(&mut self, uids: &[u32], change: Change) -> Result<()> {
@@ -259,9 +275,7 @@ impl Server {
                     let Some(message) = selected.get_mut(uid) else {
                         continue;
                     };
-                    if message.path.with_file_name(READ_ONLY_FILE).exists() {
-                        bail!(Refused("UID STORE: the folder is read-only".to_string()));
-                    }
+                    dev_writable(message)?;
                     change.apply(&mut message.flags);
                     let renamed = message
                         .path
@@ -334,13 +348,16 @@ impl Server {
         }
     }
 
-    pub async fn fetch_from(&mut self, first: u32) -> Result<Vec<RawMessage>> {
+    pub async fn fetch_from(
+        &mut self,
+        first: u32,
+        mut each: impl FnMut(RawMessage) -> Result<()>,
+    ) -> Result<()> {
         match &mut self.link {
-            Link::Imap(session) => imap::fetch_from(session, first).await,
+            Link::Imap(session) => imap::fetch_from(session, first, each).await,
             Link::Dev { selected, .. } => selected
                 .range(first..)
-                .map(|(uid, message)| read_dev_message(*uid, message))
-                .collect(),
+                .try_for_each(|(uid, message)| each(read_dev_message(*uid, message)?)),
         }
     }
 
@@ -383,6 +400,7 @@ impl Server {
             Link::Dev { selected, .. } => {
                 for uid in uids {
                     if let Some(message) = selected.remove(uid) {
+                        dev_writable(&message)?;
                         fs::remove_file(&message.path)
                             .with_context(|| format!("removing {}", message.path.display()))?;
                     }
@@ -392,15 +410,15 @@ impl Server {
         }
     }
 
-    pub async fn wait_for_change(mut self, name: &str, limit: Duration) -> Result<(Server, bool)> {
+    pub async fn wait_for_mail(mut self, limit: Duration) -> Result<(Server, bool)> {
         let changed = match self.link {
             Link::Imap(session) => {
-                let (session, changed) = imap::idle(*session, name, limit).await?;
+                let (session, changed) = imap::idle(*session, self.in_inbox.take(), limit).await?;
                 self.link = Link::Imap(Box::new(session));
                 changed
             }
             Link::Dev { root, selected } => {
-                let changed = dev_poll(&root.join(name), limit).await?;
+                let changed = dev_poll(&root.join(INBOX), limit).await?;
                 self.link = Link::Dev { root, selected };
                 changed
             }
@@ -410,7 +428,7 @@ impl Server {
 
     pub async fn logout(self) {
         if let Link::Imap(mut session) = self.link {
-            let _ = timed("LOGOUT", session.logout()).await;
+            let _ = session.logout().await;
         }
     }
 }
@@ -441,6 +459,13 @@ fn dev_listing(folder: &Path) -> Result<(String, Vec<OsString>)> {
         .with_context(|| format!("reading {}", folder.display()))?;
     names.sort();
     Ok((validity, names))
+}
+
+fn dev_writable(message: &DevMessage) -> Result<()> {
+    if message.path.with_file_name(READ_ONLY_FILE).exists() {
+        bail!(Refused("UID STORE: the folder is read-only".to_string()));
+    }
+    Ok(())
 }
 
 fn dev_validity(folder: &Path) -> Result<u32> {
@@ -644,7 +669,14 @@ mod tests {
         let flags = server.fetch_flags().await.unwrap();
         assert!(flags[&1].seen && flags[&1].answered && flags[&1].draft && !flags[&1].flagged);
         assert_eq!(flags[&2], Flags::default());
-        let fetched = server.fetch_messages(&[2, 5]).await.unwrap();
+        let mut fetched = Vec::new();
+        server
+            .fetch_messages(&[2, 5], |message| {
+                fetched.push(message);
+                Ok(())
+            })
+            .await
+            .unwrap();
         assert_eq!(fetched.len(), 1);
         assert_eq!(fetched[0].uid, 2);
         assert_eq!(fetched[0].body, b"Subject: two\r\n\r\nHo\r\n");

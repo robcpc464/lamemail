@@ -2,6 +2,37 @@
 
 What changed in each version of lamemail, newest first.
 
+## Unreleased
+
+- **Before you update from 0.15.0**, end lamemail-ui by hand (`pkill lamemail-ui`): that version does not end when the update asks it to.
+- A mail the server puts off for a while (greylisting, a full mailbox) or cannot take no longer stops the sync: new mail keeps arriving, the other mails go out, and the waiting one is tried again.
+- `lamemail discard <account> <message-id>` also takes back a mail that waits to be sent, and says so when there was nothing to discard. `lamemail journal` shows the account and the Message-ID of every waiting mail.
+- `lamemail sync --json` and `watch --json` report what their push sent, dropped or could not send, and `push --json` reports what it did before it broke off.
+- A large mail over a slow connection no longer fails after two minutes, only a server that stays silent does. Mail that arrived before a connection broke is kept.
+- New mail that arrives while lamemail is still syncing is noticed at once, and a server that keeps the connection alive by itself can no longer delay the regular sync.
+- Servers without `MOVE` work: mail is copied and then removed from its old folder.
+- A warning of the server while a folder is opened or a mail is saved, such as a mailbox that is nearly full, is no longer taken for a failure.
+- `lamemail send` refuses several addresses in one `--to`, `--cc` or `--bcc` instead of sending to a wrong one, and so does it with an address without a name or a domain.
+- Saving a draft again no longer deletes the version whose attachment another waiting mail still needs.
+- A missing password or a failing keyring stops only its own account, not the sync of all.
+- A mail that was cut off on its way keeps its text and its attachments.
+- Tables with cells over several rows keep their columns, text for programs without scripts is shown, and the quote of a new Outlook mail is no longer quoted twice. Mail synced before gets this once the sync folder is built again.
+- Mails that arrived in the same minute are listed in the right order.
+- Closing lamemail-ui really ends it, and what you marked, moved or deleted reaches the server first.
+- A mail refused while lamemail syncs comes back to the composer with its reason, and the outbox icon says why a mail waits.
+- A second new mail started while the first one is being sent no longer costs you either of them.
+- A reply you have begun is kept when its mail moves to another folder. When the mail is gone from the list, the reply goes on as a new mail.
+- Undoing a move works while other changes wait to be pushed.
+- A reply that goes to another address than the one the mail shows tells you that address, and every recipient shows its address in a tooltip.
+- The host after a link is shown in its real spelling, so look-alike domains stand out, and HTML in subjects, names and AI answers is shown as plain text.
+- Mails with extremely long lines or very wide tables no longer freeze the window.
+- A pasted list of recipients is split into its addresses.
+- A search may start with a minus sign, and the selected mail stays in view when the list changes.
+- The list keeps updating during a long sync.
+- The top bar, the feed settings and the reply area fit narrow and low windows.
+- Ctrl+Enter no longer sends while the AI waits for an answer.
+- Control characters and hidden marks in a mail can no longer steer the terminal or disguise the name of an attachment, and mails built to stall or crash the sync no longer do.
+
 ## 0.15.0
 
 - The IMAP server, port and login of an account can be changed, in the settings under "Edit" or with `lamemail account imap`. They are tested together with a new password and saved only when the login works. Another server or login loads all mail of the account anew, and another server removes the SMTP server, which you then set anew.
